@@ -1,0 +1,21 @@
+#!/usr/bin/ucode
+// init 脚本调用：start / reload 建表并写入设置、登记每分钟的 tick；stop 删表、去掉 cron 行。
+'use strict';
+
+let sys = require('homectl.sys');
+let act = require('homectl.act');
+
+sys.ensure_dirs();
+if (ARGV[0] == 'stop') {
+	sys.remove_table();
+	sys.cron_set([]);
+	exit(0);
+}
+let err = sys.apply_all();
+if (err) { sys.logger('建表失败：' + err); warn(err, '\n'); }
+act.cron_sync();
+// 开机后按设置恢复：关掉的指示灯、关掉的 EEE
+let c = sys.cursor();
+if (c.get('homectl', 'ports', 'led') == '0') sys.led_apply(false);
+if (c.get('homectl', 'ports', 'eee_off') == '1' && sys.has_cmd('ethtool')) sys.eee_apply(true);
+exit(err ? 1 : 0);

@@ -1,0 +1,100 @@
+#!/usr/bin/ucode
+// 每分钟由 cron 调用：确保计数表还在、设备换了 IP 时更新下行限速、累加每台设备的今日用量；
+// WAN 的流量日历、每分钟速率、断线记录，以及告警判定（手机关了也照常跑）。
+'use strict';
+
+let core = require('homectl.core');
+let sys = require('homectl.sys');
+
+sys.ensure_dirs();
+let l = sys.lan();
+if (!l) exit(0);
+if (!sys.table_ok()) sys.apply_all();
+
+let arp = sys.arp(l.device);
+let st = sys.read_json(sys.P.run + '/today.json') ?? sys.read_json(sys.P.etc + '/today.json') ?? {};
+
+// 有下行限速的设备换了 IP 时重写规则（下行只能按 IP 匹配）
+let ips = sys.ip_of(arp), sig = '';
+for (let c in sys.clients_cfg()) if (c.limit_down) sig += c.mac + '=' + (ips[c.mac] ?? '') + ';';
+if (sig != (st.limit_sig ?? '')) { sys.apply_ctl(l); st.limit_sig = sig; }
+
+// “全部代理”的设备换了 IP：重写按源地址的规则集，让代理内核重读
+let act = require('homectl.act');
+if (act.nikki_ok() && act.proxy_group()) {
+	let p = act.plan(), src = p.sets[0]?.name == core.SRC_PROXY ? join(';', p.sets[0].lines) : '';
+	if (src != (st.src_sig ?? '')) { act.rules_refresh(); st.src_sig = src; }
+}
+
+let now = localtime();
+core.accumulate(st, sys.counters(), arp, core.day_key(now));
+sys.write_json(sys.P.run + '/today.json', st);
+// 每小时落一次盘，重启最多丢一小时的今日用量
+if (now.min == 0) sys.write_json(sys.P.etc + '/today.json', st);
+
+/* ---------- WAN：流量日历、每分钟速率、断线记录、告警 ---------- */
+
+let ts = time(), dev = sys.wan_dev(), nb = dev ? sys.net_bytes(dev) : null;
+let ws = sys.wan_state();
+if (nb) {
+	let day = core.day_key(now);
+	if (ws.dev == dev && ws.ts && ts > ws.ts) {
+		let dt = ts - ws.ts;
+		let hist = core.hist_push(sys.read_json(sys.P.run + '/hist.json') ?? [], ts,
+			int(core.delta(ws.rx, nb.rx) / dt), int(core.delta(ws.tx, nb.tx) / dt));
+		sys.write_json(sys.P.run + '/hist.json', hist);
+	}
+	if (ws.dev != dev) ws.last = null; // 换了网卡（比如改成 PPPoE）重新记基线
+	let rolled = core.usage_add(ws, nb.rx, nb.tx, day);
+	if (rolled) sys.usage_save_day(rolled.day, rolled.bytes);
+	ws.dev = dev; ws.ts = ts; ws.rx = nb.rx; ws.tx = nb.tx;
+	sys.write_json(sys.P.run + '/wan.json', ws);
+	if (now.min == 0 || rolled) sys.write_json(sys.P.etc + '/wan.json', ws);
+}
+
+let uc = sys.usage_cfg(), th = sys.thresholds();
+
+// 每 10 分钟经代理核对一次重点线路出口（App 里打开“出口变化”提醒时写入 exit 配置）
+function exit_ctx() {
+	let ec = sys.exit_cfg();
+	if (!th.key_exit || !ec.url || !ec.expect || now.min % 10 != 0 || !sys.mixed_proxy() || !sys.has_cmd('curl')) return {};
+	return { exit_ip: sys.exit_now(ec.url), exit_expect: ec.expect };
+}
+
+let ev = sys.wan_events(), kept = core.events_prune(ev, ts, 86400);
+if (length(kept) != length(ev)) sys.wan_events_save(kept);
+
+/* ---------- WAN 看门狗（设置里打开、且没有别的看门狗时） ---------- */
+
+if (sys.cursor().get('homectl', 'ports', 'watchdog') == '1' && !sys.watchdog_conflict()) {
+	let wst = sys.wan_status(), up = !!(wst?.up && length(wst['ipv4-address'] ?? []));
+	let ping = false;
+	if (up) {
+		let gw = null;
+		for (let r in wst.route ?? []) if (r.target == '0.0.0.0' && core.ipv4_ok(r.nexthop)) gw = r.nexthop;
+		ping = gw ? sys.run(['ping', '-c', '1', '-W', '2', gw]).code == 0 : true;
+	}
+	let wd = sys.read_json(sys.P.etc + '/watchdog.json') ?? {}, wb = sprintf('%J', wd);
+	let why = core.wd_step(wd, { up, ping, now: ts });
+	if (why) {
+		core.wd_count(wd, core.day_key(now));
+		let ifc = sys.wan_iface();
+		sys.spawn('ifdown ' + core.q(ifc) + '; sleep 3; ifup ' + core.q(ifc));
+		sys.log_add({ status: 'rb', action: 'WAN 看门狗重置了 ' + ifc, detail: why == 'ping' ? '网关连续 3 分钟 ping 不通' : '超过 4 分钟拿不到 IP' });
+	}
+	if (sprintf('%J', wd) != wb) sys.write_json(sys.P.etc + '/watchdog.json', wd);
+}
+
+let ast = sys.read_json(sys.P.etc + '/alert-state.json') ?? {};
+let before = sprintf('%J', ast);
+let quota_pct = null;
+if (uc.quota_mb > 0 && nb)
+	quota_pct = core.cycle_used(sys.usage_days(), now, uc.reset_day, ws.today ?? 0) * 100 / (uc.quota_mb * 1048576);
+for (let a in core.alerts_eval(ast, {
+	quota_pct, cycle: core.cycle_start(now, uc.reset_day),
+	wan_hour: length(filter(kept, x => x > ts - 3600)),
+	day: core.day_key(now),
+	day_pct: uc.day_mb > 0 && nb ? (ws.today ?? 0) * 100 / (uc.day_mb * 1048576) : null,
+	...exit_ctx(),
+}, th)) sys.alert_raise(a);
+if (sprintf('%J', ast) != before) sys.write_json(sys.P.etc + '/alert-state.json', ast);

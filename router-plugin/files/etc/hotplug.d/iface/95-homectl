@@ -1,0 +1,4 @@
+# HomeNet 插件：WAN 断开时记一笔，App 里画 24 小时断线图、按小时次数告警
+[ "$ACTION" = ifdown ] || exit 0
+[ "$INTERFACE" = "$(uci -q get homectl.main.wan_iface || echo wan)" ] || exit 0
+mkdir -p /tmp/homectl && date +%s >> /tmp/homectl/wan-events

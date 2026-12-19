@@ -1,0 +1,10 @@
+#!/usr/bin/ucode
+// 定时任务：cron 按 /etc/config/homectl 里 task 段的时间调用，参数是任务 id。
+'use strict';
+
+let core = require('homectl.core');
+let act = require('homectl.act');
+
+let id = ARGV[0];
+if (!core.task_id_ok(id)) exit(1);
+exit(act.task_run(id) ? 1 : 0);

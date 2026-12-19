@@ -1,0 +1,3 @@
+config homectl 'main'
+	# 留空时用 network.lan 的网卡
+	option lan_device ''

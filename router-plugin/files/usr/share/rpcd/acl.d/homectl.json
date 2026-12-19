@@ -1,0 +1,15 @@
+{
+	"homectl": {
+		"description": "HomeNet App 路由器插件",
+		"read": {
+			"ubus": {
+				"homectl": [ "info", "clients", "log", "usage", "history", "wan_events", "alerts", "thresholds", "backups", "ports", "exit_result", "rules", "scenes", "tasks" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"homectl": [ "*" ]
+			}
+		}
+	}
+}

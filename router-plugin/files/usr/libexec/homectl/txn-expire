@@ -1,0 +1,15 @@
+#!/usr/bin/ucode
+// 到点恢复：“暂停本机上网”这类改动没被确认时，由 rpcd 插件起的后台进程调用。
+'use strict';
+
+let core = require('homectl.core');
+let sys = require('homectl.sys');
+
+let id = ARGV[0];
+if (!core.txn_id_ok(id)) exit(1);
+let tx = sys.txn_load();
+if (!tx || tx.id != id) exit(0);
+sys.txn_clear();
+sys.client_save(tx.mac, { blocked: false });
+sys.apply_ctl();
+sys.log_add({ status: 'rb', action: '到点自动恢复上网', detail: tx.mac });

@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# HomeNet 路由器插件：开机建 nft 计数表、写入设备设置、登记每分钟的 tick。
+START=99
+STOP=10
+EXTRA_COMMANDS="reload"
+
+start() { /usr/libexec/homectl/apply start; }
+stop() { /usr/libexec/homectl/apply stop; }
+reload() { /usr/libexec/homectl/apply start; }

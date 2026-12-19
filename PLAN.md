@@ -1,6 +1,6 @@
 # HomeNet：通用家庭网络控制 App（安卓）
 
-> 状态（2026-11-11）：M0 已完成（第 11 节）；M1 的连接器（第 12 节）和向导、多配置、Keystore、扫码导入导出（第 13 节）都已完成，**还没连过真实设备**。界面以 [设计稿 v2](../tr3000-dash/design/control-v2.html) 为准（已和用户逐页确认）。
+> 状态（2026-11-21）：M0、M1（第 11–13 节）、第一轮真机联调（第 14 节，只读）、M2 回滚事务 / 通知 / 后台检查 + Tailscale 远程（第 15 节）和 M3 路由器插件（第 16 节，本机容器测过、没装到真路由器）都已完成；写操作还没在真机上测。
 > 取代 [tr3000-dash/IMPLEMENTATION.md](../tr3000-dash/IMPLEMENTATION.md) 里“网页放在路由器上”的方案。
 
 ## 1. 目标
@@ -475,3 +475,183 @@ release 包在 MuMu 上回归过：向导保存 → Keystore 写入 → 强制�
 **下一轮**：手机装新 APK 实测；写操作（Wi-Fi 开关、改名、锁频）逐项确认。
 
 **手机实测（2026-11-20 晚，OnePlus PLQ110 / Android 16，release 包经 adb 覆盖安装）**：首页、代理、F50、路由器四页数据都是真机值，连通性 5 个站点分组正确。实测又修了 4 处显示问题：路由器名显示“v1”（型号取最后一个词，现跳过版本号和容量）、温度“还差 20.200000000000003°”、有线设备“有线 M”、无速率时的“↓0.0 MB/s”。写操作还没测。
+
+## 15. M2 进度：回滚事务、通知、后台检查，加 Tailscale 远程（2026-11-20）
+
+状态：三项功能和 Tailscale 远程都做完了，有单测；浏览器演示模式和用户手机（OnePlus PLQ110 / Android 16，经 adb）上都验证过。**没有对真实路由器、F50 做任何写操作**：手机上的事务流程用演示配置测；后台检查对真实设备只发只读请求；Claude 线路（重点线路的节点、代理模式、nikki）全程没动。**没有新增依赖，没改 Gradle 配置**，原生部分只用安卓自带的 API 和 Capacitor 已有的 androidx。
+
+### 回滚事务（[src/lib/tx.ts](src/lib/tx.ts)，界面接线在 [src/lib/txn.svelte.ts](src/lib/txn.svelte.ts)）
+
+- 原来分散在 `ui.svelte.ts` 的 `dock()` 和 UFI 连接器内部的计时器，统一成一个事务层：同一时间只有一个待确认的改动，`startTx()` 被占用时提示“还有一项更改在等待确认”。
+- 剩余时间按截止时间算，不按 tick 次数：App 在后台定时器被冻结时，回到前台 `tx.tick()` 一次就补上。
+- `Rollback` 加了两个字段（[types.ts](src/lib/types.ts)）：
+  - `revertBy: 'device' | 'app'`：路由器（`uci apply rollback`）是 `device`，到点 App **不调** `revert()`，只刷新并提示“路由器已自动恢复”；F50 是 `app`，到点由事务层调 `revert()` 写回旧值，失败就显示“恢复失败 + 原因”，不说已恢复。
+  - `canRevertNow`：路由器是 `false`。第 14 节发现 LuCI 默认 ACL 没有 `uci rollback`，所以路由器的改动不显示“立即恢复”，倒计时坞和通知里写明“路由器不允许立即撤销（LuCI 默认权限里没有 uci rollback），到点会自动恢复”。
+- UFI 连接器里原来的 `setTimeout` 写回去掉了，计时只在事务层一处（避免 App 被杀时连接器半路写回、和事务层重复写回）。
+- **检测到网络通了就自动确认**：动作传 `probe`，从 `autoConfirmAfter`（缺省 10）秒起每 3 秒检测一次，**连续两次**通过才确认（防止切换还没真正开始时读到旧状态就误判）。各动作的检测：
+  - 路由器 Wi-Fi 开关、信道：`router.board()` 能返回（手机还连得上路由器）；
+  - F50 锁频：拨号已连上，并且驻留频段在锁定的频段里（解锁时不限）；
+  - F50 制式：拨号已连上，并且网络类型和新制式一致；
+  - 关移动数据、飞行模式（演示）：不自动确认。
+- “保留”失败（比如路由器会话失效）显示“确认失败”，路由器的改动提示会在倒计时结束后自动恢复。
+
+### App 切到后台、被杀掉时
+
+| 情况 | 路由器的改动（rpcd 回滚） | F50 的改动（App 写回） |
+|---|---|---|
+| 切到后台 | 前台服务让进程不被冻结，计时和网络检测照常跑；完成后发系统通知报告结果 | 同左，到点在后台写回旧值 |
+| 前台服务被系统停掉（约 3 分钟上限） | 路由器照样到点回滚 | 进程可能被冻结，回到前台时按截止时间立即处理 |
+| App 被杀 | 常驻通知随进程消失；路由器到点自己回滚。重新打开时：已过截止时间就提示“路由器已自动恢复”；没过就继续倒计时，但不能再“保留”（rpcd 只认原来的会话） | 常驻通知随进程消失，**旧值不会自动写回**。重新打开 App 时按日志（localStorage 的 `homenet.tx`）给一个至少 30 秒的“上次没确认”倒计时，可以保留或立即恢复，到点写回旧值 |
+| 写回失败 | — | 日志保留，下次打开再问 |
+| 进程已死、但点了通知按钮 | 撤掉通知，提示“这项改动已无法确认” | 同左 |
+
+### 前台通知
+
+- 原生插件 [HomeNetPlugin.java](android/app/src/main/java/app/homenet/control/HomeNetPlugin.java)（JS 端 [notify.svelte.ts](src/lib/notify.svelte.ts)）：通知权限（安卓 13 起运行时申请，第一次要通知时才弹）、常驻通知、提醒通知、后台检查、手机网络状态。
+- 待确认的改动 → [PendingService](android/app/src/main/java/app/homenet/control/PendingService.java) 前台服务（安卓 14 起类型 `shortService`，不需要额外权限）。通知用系统自己的倒计时（chronometer 倒数），不用每秒更新；按钮“保留 / 撤销”经 [TxActionReceiver](android/app/src/main/java/app/homenet/control/TxActionReceiver.java) 回到页面，和点倒计时坞的按钮走同一条路。路由器的改动没有“撤销”按钮。
+- 结果通知只在 App 不在前台时发（前台时倒计时坞已经显示结果）。
+- 浏览器里没有系统通知：右上角的“通知预览”模拟同样的内容和按钮（[NotifyPreview.svelte](src/ui/NotifyPreview.svelte)，只在非原生环境出现）。
+- 三个通知渠道：待确认的改动（不响铃）、设备提醒（弹出）、改动结果。
+- AndroidManifest 新增：`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`RECEIVE_BOOT_COMPLETED` 三个权限，`PendingService`、`WatchJob`、`TxActionReceiver` 三个组件，状态栏图标 `ic_stat_homenet`。
+
+### 定期检查
+
+- 判定规则 [src/lib/watch.ts](src/lib/watch.ts)，Java 版 [WatchRules.java](android/app/src/main/java/app/homenet/control/WatchRules.java)，两边用例对应：
+  - 设备掉线：别的设备连得上、这台连不上才提醒；全都连不上算手机不在家，不提醒也不改状态；只配了一台设备时没法区分，不提醒。连不上 / 超时算离线，密码不对等算在线。
+  - F50 温度：主板温度 ≥ 门限提醒，降到门限以下 3° 才算恢复（默认 60°，可调 40–90°）。
+  - 重点线路出口：不是期望 IP 就提醒；没核对到时保持原状态。
+  - 只在状态变化时提醒，恢复时再发一条。
+- “更多”页新增“提醒”卡片（不需要路由器插件，原来插件告警卡里的“提醒方式”挪到这里）：掉线开关、温度门限、出口开关（重点线路填了期望 IP 和核对地址才出现）、提醒方式、立即检查、当前异常项。
+  - **App 内**：打开 App 时每 30 秒用已有数据判定一次（出口每 10 分钟核对一次），用 App 里的提示条显示；
+  - **系统通知**：同上，改发系统通知；
+  - **后台检查**：再加上 [WatchJob](android/app/src/main/java/app/homenet/control/WatchJob.java)（安卓自带的 JobScheduler，没用 WorkManager，省一个依赖），周期 15 分钟、重启后继续。演示模式不排后台任务。
+- 后台任务只拿到 `buildWatchConfig()` 的结果：各模块地址 + UFI-TOOLS 口令的 SHA-256（它本身就是 UFI 的鉴权头），**不含路由器密码和 mihomo secret**；用 AndroidKeyStore 里不可导出的 AES-GCM 密钥加密后存 SharedPreferences（[WatchStore.java](android/app/src/main/java/app/homenet/control/WatchStore.java)）。
+- 后台只发只读请求：路由器首页（有响应就算在线）、mihomo `/version`（401 也算在线）、UFI-TOOLS `/api/baseDeviceInfo`（签名移植成 [UfiSign.java](android/app/src/main/java/app/homenet/control/UfiSign.java)，和 TS 用同一组向量对照）、出口核对地址（只在手机连着 Wi-Fi、路由器在线时核对）。
+- 前台和后台共用一份“当前异常项”（`setActive` / `watchStatus`），同一件事不会两边各提醒一次。
+
+### Tailscale 远程（用户在这一轮追加）
+
+- 两种用法都支持：
+  - **路由器开子网路由**（推荐，见 [tr3000-dash/REMOTE.md](../tr3000-dash/REMOTE.md)）：手机开着 Tailscale 时局域网地址在外面照样能用，App 不用改；
+  - **没开子网路由**：向导里每个模块可以填“Tailscale 备用地址”（100.x 或 `.ts.net` 名字，只接受局域网 / Tailscale 范围）。局域网地址连不上（network / timeout）时同一个请求改发到备用地址（[failover.ts](src/lib/connectors/failover.ts)），之后一直用它，每 60 秒用 3 秒超时试一次局域网地址，回家自动切回。代理和路由器同一个地址时，代理的备用地址自动跟路由器的走。备用地址跟着配置导入导出。
+- 路由器侧检测：`router.tailscale()` 读 `service list` 和 `luci-rpc getNetworkDevices` 里 `tailscale0` 的地址（都在 LuCI 默认 ACL 里）。手机侧：原生 `netInfo()` 直接看网卡（`wlan*` 有没有 IPv4、有没有 100.64.0.0/10 地址），不需要额外权限。
+- “更多”页的远程访问卡片换成实时状态：路由器装没装 / 登没登录 / 100.x 地址，手机开没开 Tailscale、Wi-Fi 还是移动数据，现在走局域网 / 子网路由 / 备用地址；四个步骤按检测结果打勾，点开有具体做法（网段取自路由器的 LAN 地址，不写死）。
+- 在外面时（经子网路由或备用地址）手机流量不经过家里的 mihomo：前台检查不核对出口、保持上次的判断；后台任务只在连着 Wi-Fi 时核对出口。
+
+### 测试和验证
+
+- `npm test`：18 个文件 310 个用例全绿（新增 tx 29、watch 17、failover 8，openwrt 加 Tailscale 4 个和 rollback 字段，ufi 改成“连接器不计时”，share、wizard 加备用地址）。`npm run check` 0 错误 0 警告。
+- Java 单测 `gradlew testDebugUnitTest`：[WatchRulesTest](android/app/src/test/java/app/homenet/control/WatchRulesTest.java) 8 个用例通过（规则、出口解析、温度单位、UFI 签名和 TS 一致）。第一次跑下载了 build.gradle 里本来就声明的 junit 4.13.2。
+- 浏览器（375 宽，演示模式）：关 5G Wi-Fi → 倒计时坞没有“立即恢复”并显示原因、通知预览同步 → 第 13 秒左右检测通过自动保留；F50 改制式 → 中途刷新页面（模拟被杀）→ 出现“上次没确认”倒计时 → 点通知预览的“撤销”写回、日志清掉；温度门限调到 52° 以下 →“App 内”出提示条、切“系统通知”后调回门限 → 收到“温度降下来了”；远程卡片的步骤打勾和展开说明；向导的 Tailscale 字段和公网地址拒绝提示。
+- 手机（debug 包经 adb 覆盖安装，WebView 远程调试驱动）：
+  - 通知权限：OnePlus 不允许 `pm grant`，走 App 自己的申请，用户在手机上点了允许；
+  - 常驻通知：倒计时和“保留 / 撤销”按钮显示正常，`adb input tap` 点“保留”，事件回到页面；
+  - 演示配置改制式 → 按 Home 切后台 → 18 秒内后台检测通过，常驻通知撤掉、发出“网络正常，已自动保留”结果通知；
+  - 演示配置改制式 → `am force-stop` → 常驻通知消失 → 重新打开出现“上次没确认”倒计时 → 立即恢复；
+  - 后台检查：切回用户的真实配置选“后台检查”，JobScheduler 排上（`scheduled: true`），配置在 SharedPreferences 里是密文；`cmd jobscheduler run -f` 强制跑，结果“正常”；临时塞一份测试配置（路由器真实地址 + 不存在的 192.0.2.1 当代理），App 在后台时强制跑，发出“代理内核连不上”的系统通知。测完把提醒方式改回“App 内”（后台任务停掉、测试配置删掉）、温度门限回到 60°；
+  - 真实路由器的 Tailscale 检测结果是“没装”，和 REMOTE.md“方案未实施”一致；手机侧读到“没开 Tailscale · Wi-Fi”。
+  - release 包覆盖安装后回归：启动无崩溃，“更多”页的手机网络和路由器 Tailscale 检测都正常（说明 R8 后原生插件还在）。手机上现在装的是 release 包，配置仍是用户的“OpenWrt”。
+- 没在手机上测的：release 包里的常驻通知（release 关了 WebView 远程调试，debug 包测过同一份代码）。
+
+### APK 体积
+
+release 3,898,902 字节（原来 3,871,942，多 27 KB）。主 JS 308 KB（gzip 111 KB，原来 101.8 KB），多出来的是事务层、提醒、远程卡片和备用地址；原生新增 10 个小类。
+
+### 要真机再测的（写操作，等用户点头）
+
+- 路由器 Wi-Fi 开关 / 信道：`uci confirm` 能否用（ACL 里应该有）；关掉手机正连着的射频时，网络检测不通、90 秒后 rpcd 自动恢复、App 提示“路由器已自动恢复”；关另一个射频时第 13 秒左右自动保留。
+- F50 锁频 / 制式的网络检测：真机上 `signal.bands` 和 `network` 在切换过程中的变化，连续两次通过的判定会不会太早或太晚。
+- 长时间在后台：国产 ROM 对 JobScheduler 的推迟程度（ColorOS 可能要把 HomeNet 设成“允许后台运行”）；15 分钟周期的实际间隔。
+- 子网路由开好后在外面用移动数据：路由器侧打勾、“现在”显示经子网路由、出口核对暂停；备用地址的切换和回家切回。
+- 第 14 节的写操作清单仍然有效。
+
+### mihomo 写操作真机测试（2026-11-21，debug 包 + 手机，经 WebView 远程调试点界面）
+
+电脑当时默认路由走手机 USB 共享（跃点 0），但 WLAN 仍连着家里路由器（跃点 500），路由器的实时连接里还能看到电脑经 🤖 Claude 分组访问 `api.anthropic.com` 的连接。为了不影响 Claude 连接，**全局切模式（规则 / 全局 / 直连）和“全部断开”没有测**，🤖 Claude 分组没有动。
+
+| 操作 | 结果 |
+|---|---|
+| 分组测速（🎨Pixiv） | 正常，提示“测速完成”，各成员延迟刷新，测不通的显示“超时” |
+| 切节点（🎨Pixiv：♾️Auto Select → 🌏️Main Proxy → 切回） | 正常；换页重新读取后仍是新节点，说明路由器上确实改了（中文和 emoji 分组名经 URL 编码后原生端没有二次编码）；已切回 Auto Select |
+| 更新订阅（violet-att） | 正常，`PUT /providers/proxies/<名字>` 返回后显示“刚刚更新 · 49 节点”。violet-att 的 `subscriptionInfo` 为空，界面显示“没有返回流量信息”；dmit-* 三个有流量信息 |
+| 网址走哪里 | claude.ai → 🤖 Claude → 🏠 DMIT 家宽；github.com → 💻Microsoft；bilibili.com → 📺Bilibili → 直连（命中 RULE-SET,Bilibili-Site）；example.org → 🌏️Main Proxy |
+| 断开单条连接（手机自己的一条国内直连） | 正常，原生端 `DELETE /connections/<id>` 能发出去 |
+
+测完核对：模式仍为“规则”，🎨Pixiv 回到 ♾️Auto Select，🤖 Claude 仍是 🏠 DMIT 家宽，状态“全部正常”。
+
+还没测的 mihomo 写操作：切模式（`PATCH /configs`）、全部断开、重点线路切换。要等电脑完全不经过家里路由器时再测（比如关掉电脑的 WLAN）。
+
+## 16. M3 进度：路由器插件 homectl（2026-11-21）
+
+状态：用户定的四批（A 设备 → B 流量与历史 → D 运维 → C 规则/场景/任务）和第 0 批都做完了，另外按用户要求加了**每日限额提醒**（随身 Wi-Fi 的“日限 50 GB”）。插件在本机 Docker 的 OpenWrt 25.12.6 容器里装、测、卸过；**没有在真实路由器上安装或修改任何东西**（只在开始时 SSH 只读查过：没开流量卸载、有 rpcd-mod-ucode、nikki 设了 bypass_dscp=4、TCP redirect + UDP TUN、没有 ethtool；后来路由器从电脑连不上了）。没加依赖，没改 Gradle；Java 只在 NetState / HomeNetPlugin 里加了 Wi-Fi 网卡 IPv4（认“本机”）和 `saveFile`（存到“下载/HomeNet”，安卓 10 起走 MediaStore，不要权限）。没有提交。
+
+### 插件（router-plugin/，说明见 [router-plugin/README.md](router-plugin/README.md)）
+
+- 文件：rpcd ucode 插件 `usr/share/rpcd/ucode/homectl.uc`；纯函数 `usr/share/ucode/homectl/core.uc`、I/O `sys.uc`、动作 `act.uc`（调代理内核接口、写 nikki 规则段、执行场景和定时任务）；ACL；`/etc/config/homectl`；init 脚本；每分钟 cron 的 `tick`；`txn-expire`、`run-task`；WAN 断线的 hotplug 脚本。`install.sh` / `uninstall.sh`（默认留设置，`--purge` 全删），打包 `npm run router-plugin` → `router-plugin/dist/homectl-0.1.0.tar.gz`（32 KB）。
+- 自己的 nft 表 `inet homectl`，不碰 fw4、nikki 的表：prerouting（mangle-20）按源地址计上行、暂停按 MAC 丢包、上行限速、“直连”设备打 nikki 的绕过 DSCP；postrouting（300，srcnat 之后）按目的地址计下行、下行限速。计数在动态集合里，改设置只重写 ctl 链，计数不清零。发给路由器 LAN 地址的包不拦（暂停后仍能用 App）。不依赖 kmod-nft-fib。
+- 只增删 crontab 里带 `#homectl` 标记的行；装之前留一份 `/etc/homectl/crontab.before-install`。
+- “我的规则”和“全部代理”写成 nikki 的 `rule_provider` / `rule` 段（名字 `homectl_` 开头，排在用户自己的规则前面），规则集文件放在 nikki 的工作目录 `/etc/nikki/run/homectl/`（mihomo 只允许读工作目录里的文件）。规则集的名字和目标变了才要重启 nikki（App 里长按确认，写明会断开所有经代理的连接）；只改内容时用控制接口 `PUT /providers/rules/<名字>` 热加载。密钥写在 0600 的头文件里传给 curl，不出现在命令行。卸载时去掉这些段，但不主动重启 nikki。
+- 告警每分钟判定（月流量、日流量到门限各一次、用满日限再一次；WAN 一小时断开太多次及恢复；重点线路出口每 10 分钟核对一次及恢复），可选推送地址（POST JSON）。告警、操作记录、流量日历在 `/etc/homectl`，每小时最多落盘一次；24 小时曲线只在内存。
+- 只读的方法放在 ACL 的 read 里，其余都在 write 里；root 会话本来就能调用。
+
+| 方法 | 用途 |
+|---|---|
+| `info` | 版本、可用功能、不可用的原因（`limits`） |
+| `clients` / `client_set` / `txn_confirm` / `txn_revert` | 备注、分流、限速、暂停；暂停本机带路由器端 5 分钟自动恢复 |
+| `usage` / `usage_set` / `history` / `wan_events` | 流量日历、套餐和每日限额、1 小时 / 24 小时曲线、断线记录 |
+| `alerts` / `alerts_read` / `thresholds` / `thresholds_set` | 告警和门限、推送地址 |
+| `backups` / `backup_create` / `backup_read` / `backup_delete` / `backup_restore` | 备份（分块 base64 读回手机）、恢复前自动再备份一份、恢复后重启 |
+| `ports` / `port_set` | WAN 看门狗（已有别的看门狗时不开）、EEE（要 ethtool）、指示灯、SSH 只允许内网 |
+| `exit_start` / `exit_result` / `exit_set` | 经代理的 mixed 端口核对出口（后台跑，App 轮询）；路由器定时核对的配置 |
+| `rules` / `rule_add` / `rule_del` / `rules_apply` | 我的规则、写进代理配置 |
+| `scenes` / `scene_save` / `scene_del` / `scene_apply` | 场景（步骤白名单：代理模式、分组切节点、开关 Wi-Fi、暂停设备） |
+| `tasks` / `task_save` / `task_enable` / `task_del` | 定时任务（动作白名单：重启、备份、更新订阅、开关 Wi-Fi、切场景） |
+| `log` / `log_add` | 操作记录 |
+
+### App
+
+- [src/lib/connectors/plugin.ts](src/lib/connectors/plugin.ts)：经路由器连接器新增的 `ubus()`（同一 rpcd 会话）调插件。没装插件 → `unsupported`。
+- store：`probePlugin()`、`pluginState`（none / checking / missing / ok / error）、`limit()`；设备列表合并备注、速率、今日流量（[src/lib/clients.ts](src/lib/clients.ts)），用手机 Wi-Fi IP 认本机。
+- 新纯逻辑：[src/lib/usage.ts](src/lib/usage.ts)（按重置日算本期、推算到本期结束）、[src/lib/sched.ts](src/lib/sched.ts)（cron 下次运行时间、“时间 + 重复”生成 cron、场景步骤编码和说明）。
+- 界面：
+  - 没装插件：设备详情、路由器页、代理页、更多页显示 `PluginNeeded` 卡（安装命令带上当前路由器地址、复制、重新检测）；更多页“设置”里有插件状态。
+  - 设备详情：“备注”可写中文；不可用的分流选项置灰并写原因；“全部代理”第一次用订阅兜底规则（MATCH）的分组。
+  - 网速卡：1 小时 / 24 小时曲线（区间平均）。
+  - 更多页：流量卡按插件的本期已用和重置日算，套餐编辑（总量、每日限额、重置日），今天到日限门限 / 用满时标出来；告警卡隐藏路由器做不到的项、加推送地址；备份列表可下载、恢复；定时任务显示做什么、可删除；新建任务先选模板再定时间和重复（“夜间关 Wi-Fi”会同时建早上打开的任务）。
+  - 首页场景“编辑”：点场景打开编辑器（名字、图标、代理模式、2.4G / 5G、分组切到哪个节点、暂停哪些设备），可新建、删除；确认面板按步骤生成说明，切直连这类标成危险。
+  - 代理页“我的规则”：有新分组没写进配置时显示提示和“写进代理配置”（长按确认）。
+  - 路由器页：网口开关按插件给的原因置灰。
+  - 在外面时“出口核对”：装了插件就由路由器核对（前台检查和手动核对都是），没装照旧暂停。
+- 修了一个真实问题（端到端测试发现）：uhttpd 对不存在的 ubus 对象回 JSON-RPC -32000，原来会显示成“设备错误”而不是安装说明。
+
+### 测试和验证
+
+- `npm test`：21 个文件 378 个用例通过（新增 plugin 33、clients 6、usage 3、sched 8、isNote、openwrt ubus 3、版本一致性 1）；`npm run check` 0 错误 0 警告。
+- `npm run test:router`（Docker 里的 openwrt/rootfs:x86-64-25.12.6）：ucode 单测 49 个（core 15、usage 14、ops 9、rules 11）+ 集成 128 项：按 README 解压安装包安装，经 ubus 调全部方法，检查 nft / uci / cron / 文件，最后卸载，确认表、cron 行、nikki 里的 homectl 段都没了、用户自己的 cron 行和 nikki 规则还在。容器里用假 arp 表、假 curl（记录代理内核接口调用、回固定的出口）、空的 nikki 脚本。
+- `npm run test:router e2e`：容器里起 uhttpd + rpcd + 插件，App 的真实连接器从本机连过去，16 项通过（含“没装插件”识别、备份整份读回是 gzip、规则热加载、场景、定时任务）。
+- 浏览器演示模式（375 宽）：中文备注；24 小时曲线；套餐 1500 GB + 日限 5 GB 保存后显示“已到日限”；备份下载；新建场景（全局 + 关 2.4G + 切分组 + 暂停 iPad）并重新打开核对；从模板建“切到场景”的定时任务；把插件状态设成“没装”看安装卡。
+- 手机（OnePlus PLQ110，debug 包经 adb）：`saveFile` 写到“下载/HomeNet”成功、非法文件名被拒（测试文件已删）。手机当时没连 Wi-Fi，`wifiIp` / 本机识别没验证。测完换回 release 包。
+
+### APK 体积
+
+release 3,914,250 字节（原来 3,898,902，多 15 KB）。主 JS 350 KB（gzip 124 KB，原来 111 KB），**超了第 4 节 120 KB 的目标约 4 KB**，多出来的是插件连接器、场景编辑器、套餐 / 告警表单和 cron 计算；要压的话可以把场景编辑器和新建任务改成懒加载。
+
+### 要在真路由器上再测的（需要用户同意后安装）
+
+安装命令和回退见 [router-plugin/README.md](router-plugin/README.md)。按风险从低到高：
+
+1. 只装不用：`install.sh` 后 `ubus call homectl info`，App 里插件状态变“已安装”；`rpcd reload` 后 LuCI 不掉线。
+2. 只读功能：每台设备速率和今日流量（TCP 经 redirect、UDP 经 TUN 的流量是否都计到）、流量日历和 F50 的计数对比、24 小时曲线、WAN 断线记录（用户已有 `/usr/sbin/wan-watchdog.sh`，插件的看门狗会显示“已有别的看门狗”而不开）。
+3. 对单台非关键设备：备注、限速（经代理的 TCP 是否被限住）、暂停、“全部直连”（DSCP 4 在 TUN 的 UDP 路径上是否也绕过）。
+4. 备份下载到手机；恢复只在用户在场时试（会重启路由器）。
+5. **会动代理的**（要等电脑不经过家里路由器、不影响 Claude 线路时）：我的规则“写进代理配置”（重启 nikki）、之后热加载是否生效；“全部代理”；场景里切模式 / 分组；在外面经路由器核对出口。
+6. 定时任务：先建一个“每天备份”看 cron 是否按时跑；关 Wi-Fi 类任务要用户自己决定。
+
+已知限制：F50 的信号 24 小时曲线和温度告警没做（路由器要能读 F50，需要 ucode-mod-digest 算 UFI 签名，容器里没有这个模块，没法本机测）；按域名的流量排行没做；从手机上传备份文件恢复没做（只能恢复路由器上存的备份）；OpenClash 只支持出口核对和控制接口，不支持“我的规则”。
+
+### 真路由器安装（2026-11-21 下午，经用户同意）
+
+- 按 [router-plugin/README.md](router-plugin/README.md) 装到 TR3000（OpenWrt 25.12.6）：装前只读检查都符合预期（有 rpcd-mod-ucode、curl，没有 ethtool，没开流量卸载，nikki 里没有 homectl 段）；安装后 `info` 报 18 项可用，不可用的 3 项原因正确（F50 温度、已有 `wan-watchdog.sh` 所以不开看门狗、缺 ethtool）。LAN 自动认成 192.168.8.0/24；crontab 只多了 tick 一行；nikki 照常运行、配置没动。一分钟后 WAN 用量、曲线、设备计数都有数据。
+- 发现并修了：安装包解压目录原来叫 `homectl`，和运行目录 `/tmp/homectl` 同名，安装文件混进运行目录、权限 755。包里目录改成 `homectl-<版本>`，`install.sh` 把 `/tmp/homectl` 设成 700；路由器上清掉了混进去的文件、用新包重装（设置保留）。集成测试加了这一项（129 项）。
+- 手机真机测试没做成：当天随身 Wi-Fi 日流量用满，家里 Wi-Fi 上不了外网，安卓把 App 的请求改走移动数据，连不上 192.168.x 的路由器。明天再测（或临时关移动数据）。手机上现在是最新的 release 包。
+- 由此发现的改进点：断网时最需要用 App，但这时 App 反而连不上家里设备。可以在原生请求里让局域网地址固定走 Wi-Fi（ConnectivityManager 绑定 Wi-Fi 网络），不改 Gradle。

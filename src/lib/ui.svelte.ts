@@ -31,6 +31,8 @@ export const ui = $state({
   /** 回滚倒计时坞，由 src/lib/txn.svelte.ts 的事务层驱动 */
   dock: null as TxView | null,
   screen: null as Screen | null,
+  /** 首页正在调整卡片顺序 */
+  homeEdit: false,
 });
 
 /** 全屏页面自己处理返回键（比如向导退回上一步），返回 false 表示交给外层关闭页面 */
@@ -79,5 +81,6 @@ export function closeTopLayer(): boolean {
   if (ui.sheet) { closeSheet(); return true; }
   if (screenBack?.()) return true;
   if (ui.screen) { closeScreen(); return true; }
+  if (ui.homeEdit) { ui.homeEdit = false; return true; }
   return false;
 }

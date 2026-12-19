@@ -49,11 +49,13 @@ interface Settings {
   saver: boolean;
   /** 界面上的出口 IP 只显示前两位，截图、给别人看时用 */
   hideIp: boolean;
+  /** 首页卡片顺序，空表示默认（layout.ts） */
+  homeOrder: string[];
   watch: WatchSettings;
 }
 const SETTINGS_KEY = 'homenet.settings';
 function readSettings(): Settings {
-  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false, hideIp: false, watch: { mode: 'app', offline: true, temp: 60, exit: true } };
+  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false, hideIp: false, homeOrder: [], watch: { mode: 'app', offline: true, temp: 60, exit: true } };
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     return { ...def, ...saved, watch: { ...def.watch, ...saved.watch } };

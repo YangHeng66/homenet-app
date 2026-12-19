@@ -1,7 +1,8 @@
 /* 配置相关的用户操作：切换、编辑、删除、进演示 */
 import type { Profile } from './types';
 import { conn, profiles, store, switchProfile, deactivate } from './store.svelte';
-import { ask, closeAllScreens, dockBusy, openScreen, toast } from './ui.svelte';
+import { ask, closeAllScreens, openScreen, toast } from './ui.svelte';
+import { dockBusy } from './txn.svelte';
 import { DEMO_PROFILE } from './mock';
 
 export const modulesText = (p: Profile) =>

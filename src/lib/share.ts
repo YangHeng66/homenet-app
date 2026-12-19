@@ -72,9 +72,11 @@ function endpoint(v: unknown): Endpoint | undefined {
   if (v === undefined) return undefined;
   const o = v as Record<string, unknown>;
   if (!o || typeof o !== 'object' || !str(o.url) || addressScope(o.url) === 'invalid') throw new Error('bad endpoint');
-  if (!optStr(o.username) || !optStr(o.secret)) throw new Error('bad endpoint');
+  if (!optStr(o.username) || !optStr(o.secret) || !optStr(o.remoteUrl)) throw new Error('bad endpoint');
+  if (o.remoteUrl && addressScope(o.remoteUrl as string) === 'invalid') throw new Error('bad endpoint');
   const e: Endpoint = { url: o.url };
   if (o.username) e.username = o.username as string;
+  if (o.remoteUrl) e.remoteUrl = o.remoteUrl as string;
   if (o.secret) e.secret = o.secret as string;
   return e;
 }

@@ -5,7 +5,7 @@
  */
 import { ConnectorError } from '../errors';
 import type {
-  Endpoint, LinkType, MihomoKind, OpenWrtRpcConnector, Rate, Rollback, RouterClient, WifiBand, WifiRadio,
+  Endpoint, LinkType, MihomoKind, OpenWrtRpcConnector, Rate, Rollback, RouterClient, TailscaleInfo, WifiBand, WifiRadio,
 } from '../types';
 import type { Http } from './http';
 
@@ -19,6 +19,8 @@ const NO_SID = '0'.repeat(32);
 /** uhttpd-mod-ubus 在会话无效或 ACL 不允许时返回的 JSON-RPC 错误码 */
 const RPC_ACCESS_DENIED = -32002;
 const DENIED = 6;
+/** uhttpd-mod-ubus 自己的 JSON-RPC 错误码 → 对应的 ubus 状态码：-32000 对象不存在、-32601 方法不存在 */
+const RPC_STATUS: Record<number, number> = { [-32000]: 4, [-32601]: 3 };
 const UBUS_STATUS: Record<number, string> = {
   1: '无效命令', 2: '参数不对', 3: '没有这个方法', 4: '找不到', 5: '没有数据', 6: '拒绝访问', 7: '超时', 8: '不支持', 9: '未知错误', 10: '连接失败',
 };
@@ -80,7 +82,7 @@ export function createOpenWrt(endpoint: Endpoint, http: Http, opts: OpenWrtOptio
     const replies: any[] = Array.isArray(r.data) ? r.data : [r.data];
     return calls.map((_, i) => {
       const m = replies.find(x => x?.id === i + 1);
-      if (m?.error) return { code: m.error.code === RPC_ACCESS_DENIED ? DENIED : -1, expired: m.error.code === RPC_ACCESS_DENIED, data: undefined };
+      if (m?.error) return { code: m.error.code === RPC_ACCESS_DENIED ? DENIED : RPC_STATUS[m.error.code] ?? -1, expired: m.error.code === RPC_ACCESS_DENIED, data: undefined };
       if (!Array.isArray(m?.result)) return { code: -1, expired: false, data: undefined };
       return { code: m.result[0], expired: false, data: m.result[1] ?? {} };
     });
@@ -116,7 +118,7 @@ export function createOpenWrt(endpoint: Endpoint, http: Http, opts: OpenWrtOptio
 
   function fail(c: Call, r: Result): ConnectorError {
     if (r.code === DENIED) return new ConnectorError('auth', r.expired ? '路由器会话已失效，请重新登录' : `路由器拒绝了 ${c.object} ${c.method}（权限不够，或有别的改动正在等待确认）`);
-    return new ConnectorError('device', `${c.object} ${c.method} 失败（${UBUS_STATUS[r.code] ?? '响应不成形'}）`);
+    return new ConnectorError('device', `${c.object} ${c.method} 失败（${UBUS_STATUS[r.code] ?? '响应不成形'}）`, r.code);
   }
 
   async function call<T = any>(object: string, method: string, args?: Record<string, unknown>, relogin = true): Promise<T> {
@@ -180,10 +182,13 @@ export function createOpenWrt(endpoint: Endpoint, http: Http, opts: OpenWrtOptio
       await call('uci', 'revert', { config: 'wireless' }).catch(() => {});
       throw e;
     }
-    // rpcd 只认发起 apply 的那个会话，所以确认和回滚都不能重新登录后重试
+    // rpcd 只认发起 apply 的那个会话，所以确认和回滚都不能重新登录后重试。
+    // 联调发现 LuCI 默认 ACL 没有 uci rollback，revert() 多半会被拒，界面只能等 rpcd 到点自己回滚
     return {
       id: `uci-${++seq}`,
       timeout: rollbackTimeout,
+      revertBy: 'device',
+      canRevertNow: false,
       async confirm() { await call('uci', 'confirm', {}, false); },
       async revert() { await call('uci', 'rollback', {}, false); },
     };
@@ -363,6 +368,8 @@ export function createOpenWrt(endpoint: Endpoint, http: Http, opts: OpenWrtOptio
       await applyNow();
     },
 
+    ubus(object, method, args) { return call(object, method, args); },
+
     async renameClient(mac, name) {
       const m = normMac(mac);
       // 名字写进 dnsmasq 的 DHCP 主机名，只能是合法主机名；中文备注要等路由器插件（M3）
@@ -422,6 +429,18 @@ export function createOpenWrt(endpoint: Endpoint, http: Http, opts: OpenWrtOptio
       if (!NAME_RE.test(name)) throw bad('服务名');
       const r = await call('service', 'list', { name });
       return Object.values((r[name]?.instances ?? {}) as Record<string, { running?: boolean }>).some(i => i.running);
+    },
+
+    async tailscale() {
+      const [svc, devs] = await Promise.all([
+        call('service', 'list', { name: 'tailscale' }),
+        call<Record<string, { ipaddrs?: { address?: string }[] }>>('luci-rpc', 'getNetworkDevices').catch(() => null),
+      ]);
+      const inst = svc.tailscale?.instances as Record<string, { running?: boolean }> | undefined;
+      const info: TailscaleInfo = { installed: !!svc.tailscale, running: Object.values(inst ?? {}).some(i => i.running) };
+      const ip = devs?.tailscale0?.ipaddrs?.map(a => a.address).find(a => a && /^100\./.test(a));
+      if (ip) info.ip = ip;
+      return info;
     },
 
     async resetWan() {

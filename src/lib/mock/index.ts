@@ -6,10 +6,12 @@
 import type {
   AlertItem, AlertThresholds, BackupItem, BandLock, ClientControl, ClientPolicy, ConnectionsSnapshot,
   ExitInfo, KeyLine, Latency, LogEntry, MihomoConnection, MihomoConnector, MockConnectors, MyRule,
-  OpenWrtRpcConnector, PluginConnector, PortSettings, Profile, ProxyGroup, ProxyMode, ProxyNode,
+  OpenWrtRpcConnector, PluginConnector, PluginFeature, PortSettings, Profile, ProxyGroup, ProxyMode, ProxyNode,
   ProxyProvider, Rat, Rate, Rollback, RouterClient, Rule, ScheduledTask, Scene, Sms, UfiConnector,
   UfiDeviceToggles, UfiStatus, UfiWifi, UsageMonth, UsbMode, WifiRadio,
 } from '../types';
+import { ConnectorError } from '../errors';
+import { sceneImpact } from '../sched';
 
 const KB = 1024, MB = KB * 1024, GB = MB * 1024;
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -180,14 +182,14 @@ function createWorld() {
     { id: 'a2', level: 'warn', title: '按现在速度月底会超套餐', detail: '预计 150 GB / 套餐 100 GB', time: now() - 4 * HOUR, unread: true },
     { id: 'a3', level: 'ok', title: 'F50 锁频已自动恢复', detail: 'n78 测不通外网 → n41 + B39', time: now() - DAY, unread: false },
   ];
-  const thresholds: AlertThresholds = { temp: 60, quota: 80, wan: 10, keyLineExit: true };
+  const thresholds: AlertThresholds = { temp: 60, quota: 80, wan: 10, keyLineExit: true, webhook: '' };
 
   let taskSeq = 4;
   const tasks: ScheduledTask[] = [
-    { id: 't1', name: '更新订阅', schedule: '每天 04:00', cron: '0 4 * * *', next: nextAt(4, 0), icon: 'sync', enabled: true },
-    { id: 't2', name: '夜间关闭 2.4G Wi-Fi', schedule: '每天 00:30 – 07:30', cron: '30 0 * * *', next: nextAt(0, 30), icon: 'moon', enabled: false },
-    { id: 't3', name: '每周重启 F50', schedule: '每周一 05:00', cron: '0 5 * * 1', next: now() + 3 * DAY, icon: 'power', enabled: false },
-    { id: 't4', name: '每天测速', schedule: '每天 03:00、20:00', cron: '0 3,20 * * *', next: nextAt(20, 0), icon: 'gauge', enabled: true },
+    { id: 't1', name: '更新订阅', schedule: '每天 04:00', cron: '0 4 * * *', next: nextAt(4, 0), icon: 'sync', enabled: true, action: 'sub_update' },
+    { id: 't2', name: '夜间关闭 2.4G Wi-Fi', schedule: '每天 00:30', cron: '30 0 * * *', next: nextAt(0, 30), icon: 'moon', enabled: false, action: 'wifi:2g:off' },
+    { id: 't3', name: '每周重启路由器', schedule: '每周一 05:00', cron: '0 5 * * 1', next: now() + 3 * DAY, icon: 'power', enabled: false, action: 'reboot' },
+    { id: 't4', name: '每天备份配置', schedule: '每天 03:00', cron: '0 3 * * *', next: nextAt(3, 0), icon: 'sync', enabled: true, action: 'backup' },
   ];
 
   const backups: BackupItem[] = [
@@ -196,7 +198,7 @@ function createWorld() {
   ];
 
   const scenes: Scene[] = [
-    { id: 'daily', name: '日常', desc: 'AI→家宽 A\n其他→家宽 B', icon: 'home', hazard: false, steps: [['i', '节点选择 → 家宽 B'], ['i', 'AI 专线 → 家宽 A']] },
+    { id: 'daily', name: '日常', desc: 'AI→家宽 A\n其他→家宽 B', icon: 'home', hazard: false, steps: [['i', '节点选择 → 家宽 B'], ['i', 'AI 专线 → 家宽 A']], actions: ['mode:rule', 'select:节点选择|家宽 B', 'select:AI 专线|家宽 A'] },
     { id: 'focus', name: '专注', desc: '只保 AI 专线\n其他走自动选择', icon: 'spark', hazard: false, steps: [['i', '节点选择 → 自动选择，家宽 B 只留给 AI 专线'], ['i', 'AI 专线 仍走 家宽 A']] },
     { id: 'game', name: '低延迟', desc: '游戏/视频直连\n国外走最快节点', icon: 'bolt', hazard: false, steps: [['i', '游戏和国内视频直连'], ['i', '国外流量 → 自动选择（url-test）'], ['i', 'AI 专线 不变']] },
     { id: 'save', name: '省流', desc: '限制视频清晰度\n关 2.4G', icon: 'leaf', hazard: false, steps: [['i', 'YouTube 分组 → 自动选择'], ['i', '关闭 2.4G Wi-Fi'], ['i', 'AI 专线 不变']] },
@@ -246,8 +248,25 @@ function rollback(timeout: number, apply: () => void, revert: () => void, autoCo
     id: `rb${++rbSeq}`,
     timeout,
     autoConfirmAfter,
+    revertBy: 'app',
+    canRevertNow: true,
     async confirm() { settled = true; await wait(60); },
     async revert() { if (!settled) { settled = true; revert(); } await wait(60); },
+  };
+}
+
+/** 和真实路由器一样：到点由“设备”自己回滚，不能立即撤销（LuCI 默认 ACL 没有 uci rollback） */
+function deviceRollback(timeout: number, apply: () => void, revert: () => void): Rollback {
+  apply();
+  let settled = false;
+  const timer = setTimeout(() => { if (!settled) { settled = true; revert(); } }, timeout * 1000);
+  return {
+    id: `rb${++rbSeq}`,
+    timeout,
+    revertBy: 'device',
+    canRevertNow: false,
+    async confirm() { settled = true; clearTimeout(timer); await wait(60); },
+    async revert() { throw new ConnectorError('auth', '路由器不允许 uci rollback'); },
   };
 }
 
@@ -314,22 +333,24 @@ export function createMockConnectors(): MockConnectors {
     async clients() { return clone(w.clients); },
     async setStaticLease(mac, ip) { await wait(); const c = w.clients.find(x => x.mac === mac); if (c) c.staticLease = ip != null; },
     async renameClient(mac, name) { await wait(); const c = w.clients.find(x => x.mac === mac); if (c) c.name = name; },
+    async ubus(object, method) { throw new ConnectorError('unsupported', `演示模式不支持直接调用 ${object} ${method}`); },
     async wifi() { return clone(w.radios); },
     async setWifiEnabled(id, on) {
       await wait();
       const r = w.radios.find(x => x.id === id)!;
       const old = r.up;
-      return rollback(90, () => { r.up = on; }, () => { r.up = old; });
+      return deviceRollback(90, () => { r.up = on; }, () => { r.up = old; });
     },
     async setWifiChannel(id, ch) {
       await wait();
       const r = w.radios.find(x => x.id === id)!;
       const old = r.channel;
-      return rollback(90, () => { r.channel = ch; }, () => { r.channel = old; });
+      return deviceRollback(90, () => { r.channel = ch; }, () => { r.channel = old; });
     },
     async detectMihomo() { return { url: 'http://192.168.1.1:9090', kind: 'nikki' }; },
     async serviceAction(name, action) { await wait(400); w.services[name] = action !== 'stop'; },
     async serviceRunning(name) { return !!w.services[name]; },
+    async tailscale() { return { installed: true, running: true, ip: '100.64.0.1' }; },
     async resetWan() { await wait(600); },
     async restartNetwork() { await wait(600); },
     async reboot() { await wait(600); },
@@ -349,14 +370,22 @@ export function createMockConnectors(): MockConnectors {
     async lockBands(lock) {
       await wait();
       const old = clone(w.ufi.bands);
-      return rollback(60, () => { w.ufi.bands = clone(lock); }, () => { w.ufi.bands = old; }, 6);
+      const oldSig = [...w.ufi.status.signal.bands];
+      // 锁频后基带驻留到锁定的频段上，App 的网络检测靠它判断切换是否完成
+      const camp = () => { const b = [lock.nr[0], lock.lte[0]].filter(Boolean); if (b.length) w.ufi.status.signal.bands = b; };
+      return rollback(60, () => { w.ufi.bands = clone(lock); camp(); }, () => { w.ufi.bands = old; w.ufi.status.signal.bands = oldSig; }, 6);
     },
     async wifi() { return clone(w.ufi.wifi); },
     async setWifi(patch) { await wait(); Object.assign(w.ufi.wifi, patch); w.ufi.wifi.clients = w.ufi.wifi.on ? 2 : 0; },
     async usbMode() { return w.ufi.usb; },
     async setUsbMode(m) { await wait(); w.ufi.usb = m; },
     async rat() { return w.ufi.rat; },
-    async setRat(r) { await wait(); const old = w.ufi.rat; return rollback(60, () => { w.ufi.rat = r; }, () => { w.ufi.rat = old; }, 6); },
+    async setRat(r) {
+      await wait();
+      const old = w.ufi.rat, sig = w.ufi.status.signal, oldNet = sig.network;
+      const NET: Record<Rat, string> = { auto: oldNet, sa: '5G SA', nsa: '5G NSA', lte: '4G' };
+      return rollback(60, () => { w.ufi.rat = r; sig.network = NET[r]; }, () => { w.ufi.rat = old; sig.network = oldNet; }, 6);
+    },
     async setData(on) {
       await wait();
       const s = w.ufi.status;
@@ -378,19 +407,19 @@ export function createMockConnectors(): MockConnectors {
     async reboot() { await wait(600); },
   };
 
+  const FEATURES: PluginFeature[] = ['client-note', 'client-stats', 'history', 'wan-events', 'exit-check', 'client-policy', 'client-limit', 'client-block', 'my-rules', 'alerts', 'tasks', 'usage', 'backup', 'wan-watchdog', 'eee', 'router-led', 'ssh-lan-only', 'scenes', 'traffic-top', 'log'];
   const plugin: PluginConnector = {
-    async version() { return '0.3.0'; },
-    async features() {
-      return ['client-policy', 'client-limit', 'client-block', 'my-rules', 'alerts', 'tasks', 'usage', 'backup', 'wan-watchdog', 'eee', 'router-led', 'ssh-lan-only', 'scenes', 'traffic-top', 'log'];
-    },
+    async info() { return { version: '0.1.0', features: [...FEATURES], limits: {} }; },
+    async version() { return '0.1.0'; },
+    async features() { return [...FEATURES]; },
     async clientControls() { return clone(w.controls); },
+    async setClientNote(mac, note) { await wait(); const c = w.controls.find(x => x.mac === mac); if (c) c.note = note?.trim() || undefined; },
     async setClientPolicy(mac, policy: ClientPolicy) { await wait(); const c = w.controls.find(x => x.mac === mac); if (c) c.policy = policy; },
     async setClientLimit(mac, mbps) { await wait(); const c = w.controls.find(x => x.mac === mac); if (c) c.limitMbps = mbps; },
-    async setClientBlocked(mac, blocked) {
+    async setClientBlocked(mac, blocked, opts) {
       await wait();
       const c = w.controls.find(x => x.mac === mac)!;
-      const self = w.clients.find(x => x.mac === mac)?.isSelf;
-      if (blocked && self) return rollback(300, () => { c.blocked = true; }, () => { c.blocked = false; });
+      if (blocked && opts?.revertSecs) return rollback(opts.revertSecs, () => { c.blocked = true; }, () => { c.blocked = false; });
       c.blocked = blocked;
     },
     async myRules() { return clone(w.myRules); },
@@ -399,8 +428,11 @@ export function createMockConnectors(): MockConnectors {
       const i = w.myRules.findIndex(r => r.domain === domain);
       if (i >= 0) w.myRules.splice(i, 1);
       w.myRules.unshift({ domain, target, addedAt: now() });
+      return { pending: false };
     },
-    async removeMyRule(domain) { await wait(); const i = w.myRules.findIndex(r => r.domain === domain); if (i >= 0) w.myRules.splice(i, 1); },
+    async removeMyRule(domain) { await wait(); const i = w.myRules.findIndex(r => r.domain === domain); if (i >= 0) w.myRules.splice(i, 1); return { pending: false }; },
+    async rulesState() { return { pending: false, proxyGroup: '节点选择' }; },
+    async applyRules() { await wait(800); },
     async alerts() { return clone(w.alerts); },
     async markAlertsRead() { await wait(); w.alerts.forEach(a => (a.unread = false)); },
     async thresholds() { return clone(w.thresholds); },
@@ -408,8 +440,9 @@ export function createMockConnectors(): MockConnectors {
     async tasks() { return clone(w.tasks); },
     async setTaskEnabled(id, on) { await wait(); const t = w.tasks.find(x => x.id === id); if (t) t.enabled = on; },
     async addTask(t) { await wait(); const task = { ...t, id: w.nextTaskId() }; w.tasks.push(task); return clone(task); },
+    async removeTask(id) { await wait(); const i = w.tasks.findIndex(x => x.id === id); if (i >= 0) w.tasks.splice(i, 1); },
     async usage() { return clone(w.usage); },
-    async setQuota(quota, resetDay) { w.usage.quota = quota; w.usage.resetDay = resetDay; },
+    async setQuota(quota, resetDay, dayQuota) { w.usage.quota = quota; w.usage.resetDay = resetDay; if (dayQuota != null) w.usage.dayQuota = dayQuota; },
     async trafficTop(by) {
       if (by === 'device') return w.clients.map((c, i) => ({ name: c.name, bytes: c.todayBytes ?? 0, via: i === 2 ? '直连' : '规则' }));
       return [
@@ -421,12 +454,39 @@ export function createMockConnectors(): MockConnectors {
       ];
     },
     async wanEvents() { return [...w.wanEvents]; },
+    async history(range) {
+      const n = range === 'h' ? 60 : 48, step = range === 'h' ? 60 : 1800, to = now();
+      // 白天高、凌晨低的一条曲线，加点抖动
+      const down = Array.from({ length: n }, (_, i) => {
+        const h = new Date(to - (n - 1 - i) * step * 1000).getHours();
+        return Math.round(jitter((1.2 + 3.6 * Math.max(0, Math.sin(((h - 6) / 24) * 2 * Math.PI))) * MB, 0.35));
+      });
+      return { to, step, down, up: down.map(v => Math.round(v * 0.09)) };
+    },
     async ports() { return clone(w.ports); },
     async setPort(k, on) { await wait(); w.ports[k] = on; },
     async backups() { return clone(w.backups); },
+    async createBackup() {
+      await wait(600);
+      const t = new Date();
+      const id = `backup-HomeNet-Demo-${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}-${String(t.getHours()).padStart(2, '0')}${String(t.getMinutes()).padStart(2, '0')}.tar.gz`;
+      w.backups.unshift({ id, name: id, time: now(), size: 41 * KB, auto: false });
+    },
+    async readBackup() { await wait(400); return new TextEncoder().encode('演示模式的假备份，不是真的配置文件'); },
     async restore() { await wait(800); },
+    async checkExit() { return mihomo.checkExit(w.groups[0]?.name ?? '', ''); },
+    async setExitWatch() { await wait(); },
     async scenes() { return { list: clone(w.scenes), active: w.activeScene }; },
     async applyScene(id) { await wait(); w.activeScene = id; },
+    async saveScene(sc) {
+      await wait();
+      const im = sceneImpact(sc.actions, mac => w.clients.find(c => c.mac === mac)?.name);
+      const item: Scene = { id: sc.id || `s_${Date.now().toString(16).slice(-12).padStart(12, '0')}`, name: sc.name, desc: sc.desc, icon: sc.icon, hazard: im.hazard, steps: im.lines, actions: [...sc.actions] };
+      const i = w.scenes.findIndex(x => x.id === item.id);
+      if (i >= 0) w.scenes[i] = item; else w.scenes.push(item);
+      return item.id;
+    },
+    async deleteScene(id) { await wait(); const i = w.scenes.findIndex(x => x.id === id); if (i >= 0) w.scenes.splice(i, 1); if (w.activeScene === id) w.activeScene = ''; },
     async log() { return clone(w.log); },
     async addLog(e) { w.log.unshift({ ...e, time: now() }); },
   };

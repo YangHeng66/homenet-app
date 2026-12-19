@@ -30,8 +30,8 @@ describe('向导表单', () => {
     const f = formFrom();
     f.router.url = '10.0.8.1';
     f.router.password = 'x';
-    f.mihomo = { on: true, url: '10.0.8.1', secret: '', kind: 'mihomo' };
-    f.ufi = { on: true, url: '192.168.0.1', password: 'y' };
+    f.mihomo = { on: true, url: '10.0.8.1', secret: '', kind: 'mihomo', remote: '' };
+    f.ufi = { on: true, url: '192.168.0.1', password: 'y', remote: '' };
     const p = buildProfile(f, 'n');
     expect(p.router?.url).toBe('http://10.0.8.1');
     expect(p.mihomo?.url).toBe('http://10.0.8.1:9090');
@@ -81,5 +81,39 @@ describe('向导表单', () => {
     expect(hasModule(f)).toBe(false);
     f.router.url = '192.168.1.1';
     expect(hasModule(f)).toBe(true);
+  });
+});
+
+describe('Tailscale 备用地址', () => {
+  it('只填 IP 时补 http:// 和默认端口；编辑时原样回填', () => {
+    const f = formFrom(base);
+    f.router.remote = '100.64.0.1';
+    f.ufi.remote = 'f50.example.ts.net';
+    const p = buildProfile(f, 'p1');
+    expect(p.router!.remoteUrl).toBe('http://100.64.0.1');
+    expect(p.ufi!.remoteUrl).toBe('http://f50.example.ts.net:2333');
+    expect(formFrom(p).router.remote).toBe('http://100.64.0.1');
+  });
+
+  it('代理和路由器同一个地址时，代理的备用地址跟着路由器的走', () => {
+    const f = formFrom(base);
+    f.router.remote = '100.64.0.1';
+    expect(buildProfile(f, 'p1').mihomo!.remoteUrl).toBe('http://100.64.0.1:9090');
+  });
+
+  it('代理不在路由器上时不推', () => {
+    const f = formFrom({ ...base, mihomo: { url: 'http://192.168.1.5:9090', kind: 'mihomo' } });
+    f.router.remote = '100.64.0.1';
+    expect(buildProfile(f, 'p1').mihomo!.remoteUrl).toBeUndefined();
+  });
+
+  it('不是局域网 / Tailscale 地址时拒绝（备用地址不走公网放行）', () => {
+    const f = formFrom(base);
+    f.router.remote = '203.0.113.10';
+    expect(() => buildProfile(f, 'p1')).toThrow(/Tailscale/);
+  });
+
+  it('不填就没有', () => {
+    expect(buildProfile(formFrom(base), 'p1').router!.remoteUrl).toBeUndefined();
   });
 });

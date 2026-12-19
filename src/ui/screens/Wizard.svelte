@@ -101,7 +101,7 @@
     try {
       const m = await routerConn.detectMihomo();
       if (!m) { detect = 'none'; f.mihomo.on = !!f.mihomo.url; return; }
-      f.mihomo = { on: true, url: m.url, secret: m.secret ?? '', kind: m.kind };
+      f.mihomo = { ...f.mihomo, on: true, url: m.url, secret: m.secret ?? '', kind: m.kind };
       detect = 'found';
       await testMihomo();
     } catch (e) {
@@ -176,6 +176,15 @@
   {/if}
 {/snippet}
 
+{#snippet remoteField(e: { remote: string }, ph: string, port?: number)}
+  <label class="fld"><span>Tailscale</span><input value={e.remote} oninput={ev => (e.remote = ev.currentTarget.value)} placeholder={ph} inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+  {#if e.remote.trim() && scopeOf(e.remote, port) !== 'local'}
+    <p class="hint2 warnline"><Icon name="warn" /><span>要填 Tailscale 地址：100.x.x.x 或 xxx.ts.net 名字</span></p>
+  {:else}
+    <small class="sub">可选。在外面时局域网地址连不上，就自动改用它；路由器开了 Tailscale 子网路由的话不用填。</small>
+  {/if}
+{/snippet}
+
 <main class="page wiz">
   {#if step === 'start'}
     <section class="card hero">
@@ -205,6 +214,7 @@
           {@render scopeNote(f.router.url)}
           <label class="fld"><span>账号</span><input bind:value={f.router.username} oninput={() => dirty('router')} placeholder="root" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
           <label class="fld pw"><span>密码</span><input type={showPw ? 'text' : 'password'} bind:value={f.router.password} oninput={() => dirty('router')} placeholder="LuCI 登录密码" autocomplete="off" /><button type="button" class="eye" onclick={() => (showPw = !showPw)}>{showPw ? '隐藏' : '显示'}</button></label>
+          {@render remoteField(f.router, '100.x.x.x（可不填）')}
           {@render result(tests.router)}
           <div class="actions">
             <button class="btn" disabled={!f.router.url.trim() || tests.router.state === 'busy'} onclick={testRouter}>{tests.router.state === 'ok' ? '重新连接' : '连接'}</button>
@@ -233,6 +243,7 @@
           <small class="sub mono">{portHint('mihomo')}</small>
           {@render scopeNote(f.mihomo.url, DEFAULT_PORT.mihomo)}
           <label class="fld pw"><span>secret</span><input type={showPw ? 'text' : 'password'} bind:value={f.mihomo.secret} oninput={() => dirty('mihomo')} placeholder="没设可以留空" autocomplete="off" /><button type="button" class="eye" onclick={() => (showPw = !showPw)}>{showPw ? '隐藏' : '显示'}</button></label>
+          {@render remoteField(f.mihomo, '在路由器上时自动跟路由器的走', DEFAULT_PORT.mihomo)}
           {@render result(tests.mihomo)}
           <div class="actions">
             {#if routerConn && detect !== 'busy'}<button class="btn" onclick={detectMihomo}>重新检测</button>{/if}
@@ -255,6 +266,7 @@
           <small class="sub mono">{portHint('ufi')}</small>
           {@render scopeNote(f.ufi.url, DEFAULT_PORT.ufi)}
           <label class="fld pw"><span>口令</span><input type={showPw ? 'text' : 'password'} bind:value={f.ufi.password} oninput={() => dirty('ufi')} placeholder="UFI-TOOLS 登录口令" autocomplete="off" /><button type="button" class="eye" onclick={() => (showPw = !showPw)}>{showPw ? '隐藏' : '显示'}</button></label>
+          {@render remoteField(f.ufi, '100.x.x.x:2333（可不填）', DEFAULT_PORT.ufi)}
           {@render result(tests.ufi)}
           <p class="hint2"><Icon name="info" /><span>飞行模式、隐藏 Wi-Fi 名称、测速的接口还没抓到，连上后这几项会显示为暂不支持。</span></p>
           <div class="actions">

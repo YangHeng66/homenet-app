@@ -9,6 +9,7 @@
   import Ring from '../parts/Ring.svelte';
   import { clientColor, clientIcon, linkText } from './client';
   import ModuleError from '../parts/ModuleError.svelte';
+  import PluginNeeded from '../parts/PluginNeeded.svelte';
 
   const st = $derived(s.status);
   const b = $derived(s.board);
@@ -45,7 +46,7 @@
       {#if st.temperature != null}<Ring pct={st.temperature} color="var(--mint)" text="{st.temperature}°" label="温度" />
       {:else}<Ring pct={st.load[0] * 100} color="var(--mint)" text={st.load[0].toFixed(2)} label="负载" size={15} />{/if}
     </div>
-    {#if conn.plugin}
+    {#if s.has('wan-events')}
       <div class="lbl" style="margin-top:18px">WAN 稳定性 · 24h<span class="r mono {ticks.length ? 'bad' : 'ok'}">{ticks.length ? `断开 ${ticks.length} 次` : '没有断开'}</span></div>
       <div class="timeline">{#each ticks as p, i (i)}<i style="left:{p}%"></i>{/each}</div>
       <div class="tl-axis">{#each axis as a (a)}<span>{a}</span>{/each}</div>
@@ -87,20 +88,20 @@
     <section class="card pad full trset">
       <div class="blk">
         <div class="lbl">网口</div>
-        <div class="swrow"><b>WAN 看门狗</b><Switch on={s.ports.wanWatchdog} onchange={v => setPort('wanWatchdog', v)} label="WAN 看门狗" /><small>上游连续 ping 不通就重置 {st.wan.device} · 今天重置 {s.ports.watchdogResetsToday} 次</small></div>
-        <div class="swrow"><b>关闭节能以太网（EEE）</b><Switch on={s.ports.eeeOff} onchange={v => setPort('eeeOff', v)} label="关闭节能以太网" /><small>上游网卡频繁断线、掉到 100M 时可以试试</small></div>
+        <div class="swrow"><b>WAN 看门狗</b><Switch on={s.ports.wanWatchdog} disabled={!!s.limit('port-watchdog') && !s.ports.wanWatchdog} onchange={v => setPort('wanWatchdog', v)} label="WAN 看门狗" /><small>{s.limit('port-watchdog') ?? `网关连续 3 分钟 ping 不通、或 4 分钟拿不到 IP 就重置 ${st.wan.device} · 今天重置 ${s.ports.watchdogResetsToday} 次`}</small></div>
+        <div class="swrow"><b>关闭节能以太网（EEE）</b><Switch on={s.ports.eeeOff} disabled={!!s.limit('eee')} onchange={v => setPort('eeeOff', v)} label="关闭节能以太网" /><small>{s.limit('eee') ?? '上游网卡频繁断线、掉到 100M 时可以试试'}</small></div>
       </div>
       <div class="blk">
         <div class="lbl">系统</div>
-        <div class="swrow"><b>指示灯</b><Switch on={s.ports.led} onchange={v => setPort('led', v)} label="路由器指示灯" /><small>晚上嫌亮可以关</small></div>
-        <div class="swrow"><b>SSH 只允许内网</b><Switch on={s.ports.sshLanOnly} onchange={v => setPort('sshLanOnly', v)} label="SSH 只允许内网" /><small>只接受密钥登录 · 外网访问走 Tailscale</small></div>
+        <div class="swrow"><b>指示灯</b><Switch on={s.ports.led} disabled={!!s.limit('router-led')} onchange={v => setPort('led', v)} label="路由器指示灯" /><small>{s.limit('router-led') ?? '晚上嫌亮可以关，重启后保持'}</small></div>
+        <div class="swrow"><b>SSH 只允许内网</b><Switch on={s.ports.sshLanOnly} disabled={!!s.limit('ssh-lan-only')} onchange={v => setPort('sshLanOnly', v)} label="SSH 只允许内网" /><small>{s.limit('ssh-lan-only') ?? 'SSH 只在局域网口监听 · 外网访问走 Tailscale'}</small></div>
         <div class="actions"><button class="btn" onclick={restartNetwork}><Icon name="sync" />重启网络</button><button class="btn" onclick={backupRouter}><Icon name="down" />备份配置</button></div>
       </div>
     </section>
   {:else}
     <section class="card pad full">
       <div class="actions" style="margin-top:0"><button class="btn" onclick={restartNetwork}><Icon name="sync" />重启网络</button><button class="btn" onclick={backupRouter}><Icon name="down" />备份配置</button></div>
-      <p class="hint2"><Icon name="info" /><span>WAN 看门狗、EEE、指示灯等需要在路由器上安装 HomeNet 插件。</span></p>
+      {#if s.needPlugin}<PluginNeeded what="WAN 看门狗和断线记录、网口节能（EEE）、指示灯、配置备份" />{/if}
     </section>
   {/if}
 {/if}

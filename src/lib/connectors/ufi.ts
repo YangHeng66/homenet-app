@@ -238,23 +238,20 @@ export function createUfi(endpoint: Endpoint, http: Http, opts: UfiOptions = {})
 
   /**
    * UFI 这边没有“不确认就自动恢复”的设备端机制（路由器上的看门狗要等联调验证），
-   * 所以由 App 计时：到点没确认就把旧值写回去。只在手机还连得上设备的局域网时有效。
+   * 所以由 App 计时：事务层（src/lib/tx.ts）到点没确认就调 revert 把旧值写回去。
+   * 只在手机还连得上设备的局域网时有效。
    */
   function rollback(timeout: number, undo: () => Promise<void>): Rollback {
     let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      undo().catch(() => {});
-    }, timeout * 1000);
     return {
       id: `ufi-${++seq}`,
       timeout,
-      async confirm() { settled = true; clearTimeout(timer); },
+      revertBy: 'app',
+      canRevertNow: true,
+      async confirm() { settled = true; },
       async revert() {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         await undo();
       },
     };

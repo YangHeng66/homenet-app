@@ -11,7 +11,9 @@
     "test": "vitest run",
     "fonts": "python scripts/subset-fonts.py scripts/fonts-src",
     "apk": "vite build && npx cap sync android && cd android && .\\gradlew.bat assembleDebug",
-    "apk:release": "vite build && npx cap sync android && cd android && .\\gradlew.bat assembleRelease"
+    "apk:release": "vite build && npx cap sync android && cd android && .\\gradlew.bat assembleRelease",
+    "test:router": "node scripts/router-test.mjs",
+    "router-plugin": "node scripts/build-router-plugin.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.6.0",

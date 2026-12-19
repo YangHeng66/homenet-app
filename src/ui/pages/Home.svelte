@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { store as s, conn, go, serviceName, moduleError, refreshSpeed, refreshRouter, refreshUfi, refreshConns, refreshWifi, refreshClients, refreshReach, loadF50 } from '../../lib/store.svelte';
   import { poll } from '../../lib/poll';
-  import { toast } from '../../lib/ui.svelte';
+  import { toast, openSheet } from '../../lib/ui.svelte';
   import { applyScene, toggleRouterWifi, toggleF50Wifi, toggleData, toggleNikki, speedTest, updateAllSubs, resetWan, rebootF50 } from '../../lib/actions';
   import { ago, gb, mbs, latClass } from '../../lib/format';
   import type { IconName } from '../../lib/icons';
@@ -26,6 +26,7 @@
   });
 
   let busy = $state<Record<string, boolean>>({});
+  let editScenes = $state(false);
   let lastSpeed = $state('');
   async function act(k: string, fn: () => Promise<unknown>) {
     busy[k] = true;
@@ -52,8 +53,8 @@
 
   const temp = $derived(s.ufi?.temps.board ?? 0);
   const throttle = $derived(s.ufi?.temps.throttleAt ?? 60);
-  const quota = $derived(s.usage?.quota ?? 100 * 1024 ** 3);
-  const month = $derived(s.ufi?.monthBytes ?? s.usage?.daily.reduce((a, b) => a + b, 0) ?? 0);
+  const quota = $derived(s.usage?.quota || 100 * 1024 ** 3);
+  const month = $derived(s.ufi?.monthBytes ?? s.usage?.cycleUsed ?? s.usage?.daily.reduce((a, b) => a + b, 0) ?? 0);
   const online = $derived(s.clients.filter(c => c.online));
   // 没有插件时路由器给不出单设备速率，改为显示无线 / 有线台数
   const linkSummary = $derived.by(() => {
@@ -70,15 +71,18 @@
   {/if}
   <Topo />
 
-  {#if s.scenes.length}
-    <div class="h2 full"><h2>场景</h2><button onclick={() => toast('场景编辑器还没做（M3 随插件一起做）')}>编辑</button></div>
-    <div class="scenes full">
+  {#if s.scenes.length || s.has('scenes')}
+    <div class="h2 full"><h2>场景</h2>{#if s.has('scenes')}<button onclick={() => (editScenes = !editScenes)}>{editScenes ? '完成' : '编辑'}</button>{/if}</div>
+    <div class="scenes full" class:editing={editScenes}>
       {#each s.scenes as sc (sc.id)}
-        <button class="scene" class:on={sc.id === s.activeScene} class:hz={sc.hazard} onclick={() => applyScene(sc.id)}>
-          <span class="ic"><Icon name={sc.icon} /></span>
+        <button class="scene" class:on={sc.id === s.activeScene && !editScenes} class:hz={sc.hazard} onclick={() => (editScenes ? openSheet({ kind: 'scene', id: sc.id }) : applyScene(sc.id))}>
+          <span class="ic"><Icon name={editScenes ? 'edit' : sc.icon} /></span>
           <span><b>{sc.name}</b><small>{sc.desc.split('\n')[0]}<br />{sc.desc.split('\n')[1] ?? ''}</small></span>
         </button>
       {/each}
+      {#if editScenes || !s.scenes.length}
+        <button class="scene add" onclick={() => openSheet({ kind: 'scene' })}><span class="ic"><Icon name="plus" /></span><span><b>新建场景</b><small>一键切换代理模式、<br />分组、Wi-Fi、暂停设备</small></span></button>
+      {/if}
     </div>
   {/if}
 
@@ -129,7 +133,7 @@
     {/if}
   </div>
 
-  <div class="h2 full"><h2>快捷控制</h2>{#if conn.plugin}<button onclick={() => go('more')}>定时任务</button>{/if}</div>
+  <div class="h2 full"><h2>快捷控制</h2>{#if s.has('tasks')}<button onclick={() => go('more')}>定时任务</button>{/if}</div>
   <div class="cc full">
     {#each tiles as t (t.k)}
       <button class="tg" class:on={t.on} class:hz={t.hz} class:na={t.na} class:busy={busy[t.k]} onclick={t.run}><Icon name={t.ic} /><span><b>{t.name}</b><small>{t.sub}</small></span></button>

@@ -1,8 +1,8 @@
-/* 全局浮层：确认面板、底部详情面板、回滚倒计时坞、toast */
-import type { ImpactLine, Profile, Rollback } from './types';
+/* 全局浮层：确认面板、底部详情面板、回滚倒计时坞的状态、toast */
+import type { ImpactLine, Profile } from './types';
+import type { TxView } from './tx';
 import type { SharedProfile } from './share';
 import type { IconName } from './icons';
-import { haptic } from './native';
 
 export interface AskOptions {
   title: string;
@@ -14,7 +14,7 @@ export interface AskOptions {
   icon?: IconName;
 }
 
-export type SheetState = { kind: 'client'; mac: string } | { kind: 'newtask' };
+export type SheetState = { kind: 'client'; mac: string } | { kind: 'newtask' } | { kind: 'scene'; id?: string };
 
 /** 盖住整个 App 的页面：设置向导、配置列表、导出、导入 */
 export type Screen =
@@ -23,34 +23,13 @@ export type Screen =
   | { kind: 'export'; profile: Profile }
   | { kind: 'import' };
 
-export interface DockOptions {
-  title: string;
-  sub: string;
-  secs: number;
-  /** 显示“保留更改”按钮 */
-  keep?: boolean;
-  /** 第几秒自动确认（App 检测网络通过） */
-  autoOk?: number;
-  rollback?: Rollback;
-  onKeep?: () => void;
-  onRevert?: () => void;
-}
-
-interface DockState {
-  title: string;
-  sub: string;
-  secs: number;
-  left: number;
-  keep: boolean;
-  done: null | 'ok' | 'rb';
-}
-
 export const ui = $state({
   confirm: null as (AskOptions & { resolve: (ok: boolean) => void }) | null,
   sheet: null as SheetState | null,
   toast: '',
   toastOn: false,
-  dock: null as DockState | null,
+  /** 回滚倒计时坞，由 src/lib/txn.svelte.ts 的事务层驱动 */
+  dock: null as TxView | null,
   screen: null as Screen | null,
 });
 
@@ -101,59 +80,4 @@ export function closeTopLayer(): boolean {
   if (screenBack?.()) return true;
   if (ui.screen) { closeScreen(); return true; }
   return false;
-}
-
-/* ── 回滚坞：同一时间只允许一个事务 ── */
-let dockTimer: ReturnType<typeof setInterval> | undefined;
-let dockOpts: DockOptions | null = null;
-let deadline = 0;
-let started = 0;
-
-export const dockBusy = () => !!ui.dock && !ui.dock.done;
-
-export function dock(opts: DockOptions) {
-  clearInterval(dockTimer);
-  dockOpts = opts;
-  started = Date.now();
-  deadline = started + opts.secs * 1000;
-  ui.dock = { title: opts.title, sub: opts.sub, secs: opts.secs, left: opts.secs, keep: !!opts.keep, done: null };
-  dockTimer = setInterval(dockTick, 1000);
-  scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-function dockTick() {
-  const d = ui.dock;
-  if (!d || !dockOpts) return;
-  d.left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
-  const elapsed = Math.round((Date.now() - started) / 1000);
-  if (dockOpts.autoOk && elapsed >= dockOpts.autoOk) { dockKeep('网络正常，已生效'); return; }
-  if (d.left <= 0) dockRevert('超时未确认，已自动恢复');
-}
-
-export function dockKeep(msg = '已保留') {
-  const o = dockOpts;
-  if (!o || !ui.dock || ui.dock.done) return;
-  o.rollback?.confirm();
-  o.onKeep?.();
-  haptic.success();
-  finish('ok', msg);
-}
-
-export function dockRevert(msg = '已恢复') {
-  const o = dockOpts;
-  if (!o || !ui.dock || ui.dock.done) return;
-  o.rollback?.revert();
-  o.onRevert?.();
-  haptic.warn();
-  finish('rb', msg);
-}
-
-function finish(kind: 'ok' | 'rb', msg: string) {
-  clearInterval(dockTimer);
-  dockOpts = null;
-  const d = ui.dock!;
-  d.done = kind;
-  d.title = msg;
-  d.sub = kind === 'ok' ? '已写入配置' : '已恢复原来的设置';
-  setTimeout(() => { if (ui.dock?.done) ui.dock = null; }, 2600);
 }

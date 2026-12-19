@@ -25,6 +25,10 @@ export interface Rollback {
   timeout: number;
   /** 由 App 自动检测网络并确认时，检测在第几秒完成（不需要用户点“保留”） */
   autoConfirmAfter?: number;
+  /** 到点由谁恢复：'device' 设备自己（uci apply rollback），'app' 由 App 写回旧值。缺省 'app' */
+  revertBy?: 'device' | 'app';
+  /** 能否立即撤销。LuCI 默认 ACL 没有 uci rollback，路由器的改动只能等倒计时。缺省 true */
+  canRevertNow?: boolean;
   confirm(): Promise<void>;
   revert(): Promise<void>;
 }
@@ -37,6 +41,15 @@ export interface Endpoint {
   username?: string;
   /** 密码、secret 只在内存里传递，持久化在 Keystore */
   secret?: string;
+  /** Tailscale 备用地址（100.x 或 MagicDNS 名字）：局域网地址连不上时自动改用它 */
+  remoteUrl?: string;
+}
+
+export interface TailscaleInfo {
+  installed: boolean;
+  running: boolean;
+  /** tailscale0 的 IPv4（100.64.0.0/10），没登录时没有 */
+  ip?: string;
 }
 
 /** 重点线路：用户挑一个分组，告诉 App 期望的出口 IP 和核对地址。 */
@@ -276,6 +289,8 @@ export interface RouterClient {
   todayBytes?: Bytes;
   /** 连接器能认出是这台手机时为 true */
   isSelf?: boolean;
+  /** 有插件备注时 name 显示备注，这里留着原来的主机名 */
+  hostname?: string;
   /** DHCP 固定分配 */
   staticLease: boolean;
   online: boolean;
@@ -292,6 +307,8 @@ export interface OpenWrtRpcConnector {
   clients(): Promise<RouterClient[]>;
   setStaticLease(mac: string, ip: string | null, name?: string): Promise<void>;
   renameClient(mac: string, name: string): Promise<void>;
+  /** 直接调 ubus（路由器插件经这里调 homectl）；失败抛 ConnectorError，ubus 状态码放在 status */
+  ubus<T = any>(object: string, method: string, args?: Record<string, unknown>): Promise<T>;
 
   wifi(): Promise<WifiRadio[]>;
   /** 走 uci apply rollback，确认前设备端会自动恢复 */
@@ -302,6 +319,8 @@ export interface OpenWrtRpcConnector {
   detectMihomo(): Promise<(Endpoint & { kind: MihomoKind }) | null>;
   serviceAction(name: string, action: 'start' | 'stop' | 'restart'): Promise<void>;
   serviceRunning(name: string): Promise<boolean>;
+  /** 路由器上的 Tailscale：服务状态和 tailscale0 的地址（有地址说明已登录） */
+  tailscale(): Promise<TailscaleInfo>;
   /** WAN 口 down/up */
   resetWan(): Promise<void>;
   restartNetwork(): Promise<void>;
@@ -427,6 +446,11 @@ export interface UfiConnector {
 
 export type ClientPolicy = 'rule' | 'direct' | 'proxy';
 export type PluginFeature =
+  | 'client-note'
+  | 'client-stats'
+  | 'history'
+  | 'wan-events'
+  | 'exit-check'
   | 'client-policy'
   | 'client-limit'
   | 'client-block'
@@ -445,12 +469,36 @@ export type PluginFeature =
 
 export interface ClientControl {
   mac: string;
+  /** 中文备注，界面上代替主机名显示 */
+  note?: string;
   policy: ClientPolicy;
-  /** Mbps，0 = 不限 */
+  /** 下行限速 Mbps，0 = 不限 */
   limitMbps: number;
+  /** 上行限速 Mbps；缺省同 limitMbps */
+  limitUpMbps?: number;
   blocked: boolean;
+  /** 插件按 nft 计数算出的速率和今日用量（client-stats） */
+  rate?: Rate;
+  todayBytes?: Bytes;
   /** 今天常去的域名 */
   topDomains: { domain: string; bytes: Bytes }[];
+}
+
+/** 插件不可用的功能 → 给用户看的原因；policy-proxy 是“全部走代理”这一个选项 */
+export type PluginLimitKey = PluginFeature | 'policy-proxy' | 'alert-temp' | 'alert-exit' | 'port-watchdog';
+
+/** 插件按分钟记的 WAN 速率；to 是最后一段的结束时间，每段 step 秒，单位字节/秒 */
+export interface SpeedHistory {
+  to: Millis;
+  step: number;
+  down: number[];
+  up: number[];
+}
+
+export interface PluginInfo {
+  version: string;
+  features: PluginFeature[];
+  limits: Partial<Record<PluginLimitKey, string>>;
 }
 
 export interface MyRule {
@@ -481,6 +529,8 @@ export interface AlertThresholds {
   wan: number;
   /** 重点线路出口变化时提醒 */
   keyLineExit: boolean;
+  /** 路由器发告警时 POST 一份 JSON 到这个地址（ntfy、Bark 之类），空 = 不推送 */
+  webhook?: string;
 }
 
 export type TaskIcon = 'sync' | 'moon' | 'power' | 'gauge' | 'cell' | 'spark' | 'leaf';
@@ -495,6 +545,8 @@ export interface ScheduledTask {
   next?: Millis;
   icon: TaskIcon;
   enabled: boolean;
+  /** 做什么：reboot / backup / sub_update / wifi:<2g|5g|all>:<on|off> / scene:<场景 id>（和插件的白名单一致） */
+  action: string;
 }
 
 export interface UsageMonth {
@@ -503,6 +555,12 @@ export interface UsageMonth {
   quota: Bytes;
   /** 每月几号重置 */
   resetDay: number;
+  /** 本期（从上个重置日起）已用；没有时按本月合计算 */
+  cycleUsed?: Bytes;
+  /** 本期开始日 YYYY-MM-DD */
+  cycleStart?: string;
+  /** 每日限额（随身 Wi-Fi 常见的“日限 N GB”），0 或没有 = 不限 */
+  dayQuota?: Bytes;
 }
 
 export interface BackupItem {
@@ -531,6 +589,8 @@ export interface Scene {
   hazard: boolean;
   /** 切换时要做的事，用于确认面板 */
   steps: ImpactLine[];
+  /** 插件执行的步骤原文（mode:… / select:组|节点 / wifi:… / block:MAC:on），编辑场景时用 */
+  actions?: string[];
 }
 
 export interface PortSettings {
@@ -543,18 +603,26 @@ export interface PortSettings {
 }
 
 export interface PluginConnector {
+  /** 没装插件时抛 ConnectorError('unsupported') */
+  info(): Promise<PluginInfo>;
   version(): Promise<string>;
   features(): Promise<PluginFeature[]>;
 
   clientControls(): Promise<ClientControl[]>;
-  setClientPolicy(mac: string, policy: ClientPolicy): Promise<void>;
+  setClientNote(mac: string, note: string | null): Promise<void>;
+  /** proxy 时传走哪个分组；返回 pending = 要把规则集写进代理配置（重启一次代理内核）才生效 */
+  setClientPolicy(mac: string, policy: ClientPolicy, proxyGroup?: string): Promise<{ pending: boolean } | void>;
   setClientLimit(mac: string, mbps: number): Promise<void>;
-  /** 暂停上网；本机被暂停时返回带自动恢复的 Rollback */
-  setClientBlocked(mac: string, blocked: boolean): Promise<Rollback | void>;
+  /** 暂停上网；传 revertSecs（暂停本机时）返回到点由路由器自动恢复的 Rollback */
+  setClientBlocked(mac: string, blocked: boolean, opts?: { revertSecs?: number }): Promise<Rollback | void>;
 
   myRules(): Promise<MyRule[]>;
-  addMyRule(domain: string, target: string): Promise<void>;
-  removeMyRule(domain: string): Promise<void>;
+  /** pending：这个目标分组的规则集还没进代理配置，要 applyRules（会重启代理内核）；否则已经热加载生效 */
+  addMyRule(domain: string, target: string): Promise<{ pending: boolean } | void>;
+  removeMyRule(domain: string): Promise<{ pending: boolean } | void>;
+  rulesState(): Promise<{ pending: boolean; proxyGroup?: string }>;
+  /** 把规则集写进代理配置并重启代理内核：所有经代理的连接断开几秒 */
+  applyRules(): Promise<void>;
 
   alerts(): Promise<AlertItem[]>;
   markAlertsRead(): Promise<void>;
@@ -564,23 +632,39 @@ export interface PluginConnector {
   tasks(): Promise<ScheduledTask[]>;
   setTaskEnabled(id: string, on: boolean): Promise<void>;
   addTask(task: Omit<ScheduledTask, 'id' | 'next'>): Promise<ScheduledTask>;
+  removeTask(id: string): Promise<void>;
 
   usage(): Promise<UsageMonth>;
-  setQuota(quota: Bytes, resetDay: number): Promise<void>;
+  /** dayQuota 不传表示不改每日限额，0 表示取消 */
+  setQuota(quota: Bytes, resetDay: number, dayQuota?: Bytes): Promise<void>;
 
   /** 今天的流量排行；via 是走的分组链，例如 “YouTube → 家宽 B” */
   trafficTop(by: 'domain' | 'device'): Promise<{ name: string; bytes: Bytes; via: string }[]>;
 
   /** 过去 24 小时 WAN 断开的时间点 */
   wanEvents(): Promise<Millis[]>;
+  /** WAN 速率历史：h 最近 1 小时 60 点，d 最近 24 小时 48 点 */
+  history(range: 'h' | 'd'): Promise<SpeedHistory>;
   ports(): Promise<PortSettings>;
   setPort(key: Exclude<keyof PortSettings, 'watchdogResetsToday'>, on: boolean): Promise<void>;
 
   backups(): Promise<BackupItem[]>;
+  createBackup(): Promise<void>;
+  /** 把路由器上的备份整份读回来（分块），用来保存到手机 */
+  readBackup(id: string): Promise<Uint8Array>;
+  /** 恢复：路由器先自动备份当前配置，然后解包、重启 */
   restore(id: string): Promise<void>;
+
+  /** 经路由器上代理内核的 mixed 端口请求核对地址（在外面时代替手机自己核对） */
+  checkExit(url: string): Promise<ExitInfo>;
+  /** 让路由器每 10 分钟核对一次重点线路出口，不对就出告警；url 为 null 表示不核对 */
+  setExitWatch(url: string | null, expect?: string): Promise<void>;
 
   scenes(): Promise<{ list: Scene[]; active: string }>;
   applyScene(id: string): Promise<void>;
+  /** 新建（不带 id）或修改场景，返回 id */
+  saveScene(sc: { id?: string; name: string; desc: string; icon: Scene['icon']; actions: string[] }): Promise<string>;
+  deleteScene(id: string): Promise<void>;
 
   log(): Promise<LogEntry[]>;
   addLog(entry: Omit<LogEntry, 'time'>): Promise<void>;
@@ -599,6 +683,8 @@ export interface Connectors {
   mihomo?: MihomoConnector;
   ufi?: UfiConnector;
   plugin?: PluginConnector;
+  /** 各模块最近一次走的是局域网地址还是 Tailscale 备用地址；没填备用地址的模块不出现 */
+  via?: () => Partial<Record<'router' | 'mihomo' | 'ufi', 'lan' | 'remote'>>;
 }
 
 /** 演示模式：同一套接口，数据来自内存，不发任何网络请求。 */

@@ -252,6 +252,8 @@ describe('OpenWrt 连接器：Wi-Fi 改动走 uci apply + rollback', () => {
     const { r, log, names } = await loggedIn(uci());
     const rb = await r.setWifiEnabled('radio0', false);
     expect(rb.timeout).toBe(90);
+    // 到点由 rpcd 自己回滚；LuCI 默认 ACL 没有 uci rollback，不能立即撤销
+    expect(rb).toMatchObject({ revertBy: 'device', canRevertNow: false });
     expect(log.map(l => [l[0], l[1]])).toEqual([
       ['uci get', { config: 'wireless', section: 'radio0' }],
       ['uci set', { config: 'wireless', section: 'radio0', values: { disabled: '1' } }],
@@ -412,5 +414,47 @@ describe('OpenWrt 连接器：固定分配和改名', () => {
     await expect(r.setStaticLease('not-a-mac', '192.168.1.5')).rejects.toMatchObject({ kind: 'device' });
     await expect(r.setStaticLease('02:5A:11:7B:04:5A', '999.1.1.1')).rejects.toMatchObject({ kind: 'device' });
     expect(names()).toEqual([]);
+  });
+});
+
+describe('OpenWrt 连接器：Tailscale 状态', () => {
+  const dev = (ip?: string) => ({ 'luci-rpc getNetworkDevices': () => ({ 'br-lan': { up: true, ipaddrs: [{ address: '192.168.1.1' }] }, ...(ip ? { tailscale0: { up: true, ipaddrs: [{ address: ip, netmask: '255.192.0.0' }] } } : {}) }) });
+
+  it('装了、在跑、已登录：带出路由器的 100.x 地址', async () => {
+    const { r } = await loggedIn({ 'service list': () => ({ tailscale: { instances: { instance1: { running: true } } } }), ...dev('100.101.102.103') });
+    expect(await r.tailscale()).toEqual({ installed: true, running: true, ip: '100.101.102.103' });
+  });
+
+  it('装了但没登录：没有 tailscale0 地址', async () => {
+    const { r } = await loggedIn({ 'service list': () => ({ tailscale: { instances: { instance1: { running: true } } } }), ...dev() });
+    expect(await r.tailscale()).toEqual({ installed: true, running: true });
+  });
+
+  it('没装', async () => {
+    const { r } = await loggedIn({ 'service list': () => ({}), ...dev() });
+    expect(await r.tailscale()).toEqual({ installed: false, running: false });
+  });
+
+  it('读不到网卡列表时只报服务状态', async () => {
+    const { r } = await loggedIn({ 'service list': () => ({ tailscale: { instances: { i: { running: false } } } }) });
+    expect(await r.tailscale()).toEqual({ installed: true, running: false });
+  });
+});
+
+describe('OpenWrt 连接器：直接调 ubus', () => {
+  it('成功时返回数据', async () => {
+    const { r } = await loggedIn({ 'homectl info': () => ({ ok: true }) });
+    expect(await r.ubus('homectl', 'info')).toEqual({ ok: true });
+  });
+
+  it('ubus 状态码放在错误的 status 里', async () => {
+    const { r } = await loggedIn({ 'homectl info': () => 4 });
+    await expect(r.ubus('homectl', 'info')).rejects.toMatchObject({ kind: 'device', status: 4 });
+  });
+
+  it('uhttpd 报“对象不存在”（-32000）时换成 ubus 的“找不到”', async () => {
+    const net = fakeNet(c => ({ jsonrpc: '2.0', id: c.json.id, error: { code: -32000, message: 'Object not found' } }));
+    const r = createOpenWrt({ url: URL_ }, net.http);
+    await expect(r.ubus('homectl', 'info')).rejects.toMatchObject({ kind: 'device', status: 4 });
   });
 });

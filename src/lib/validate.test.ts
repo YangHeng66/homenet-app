@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { isHostname, normalizeUrl, parseDomains } from './validate';
+import { isHostname, isNote, normalizeUrl, parseDomains } from './validate';
 
 describe('isHostname', () => {
   it.each(['tv', 'Living-Room-TV', 'pc01', 'a'.repeat(63)])('%s 合法', v => expect(isHostname(v)).toBe(true));
   it.each(['', '客厅电视', 'my tv', '-tv', 'tv-', 'tv_1', 'a.b', 'a'.repeat(64)])('%j 不合法', v => expect(isHostname(v)).toBe(false));
+});
+
+describe('isNote（插件的设备备注，规则和 router-plugin 的 note_ok 一致）', () => {
+  it.each(['客厅电视', 'Pixel 9 · 我的', '一'.repeat(24), '😀猫'])('%s 合法', v => expect(isNote(v)).toBe(true));
+  it.each(['', ' 前后空格 ', '一'.repeat(25), "a'b", 'a"b', 'a\\b', 'a`b', 'a\nb', 'a\u007fb'])('%j 不合法', v => expect(isNote(v)).toBe(false));
 });
 
 describe('normalizeUrl', () => {

@@ -2,16 +2,20 @@
  * 用户操作：确认面板文案 + 调用连接器 + 刷新快照 + 记录。
  * 文案沿用设计稿，用户专属内容（Claude、DMIT、具体 IP）换成配置里的重点线路和分组名。
  */
-import type { BandLock, ClientPolicy, Rat, UsbMode, UfiWifiBand, PortSettings, UfiDeviceToggles, Rollback, UfiLimit } from './types';
-import { ask, dock, dockBusy, toast, closeSheet } from './ui.svelte';
+import type { BandLock, ClientPolicy, Rat, UsbMode, UfiWifiBand, PortSettings, UfiDeviceToggles, UfiLimit, TaskIcon, ImpactLine, Scene } from './types';
+import { buildCron, type Repeat } from './sched';
+import { ask, toast, closeSheet } from './ui.svelte';
+import { dockBusy, startTx } from './txn.svelte';
 import {
   store as s, conn, keyLine, settings, addLog, refreshProxies, refreshRouter, refreshWifi, refreshUfi,
-  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName,
+  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName, refreshMyRules,
 } from './store.svelte';
 import { haptic } from './native';
 import { ConnectorError } from './errors';
 import { StaleError } from './session';
-import { isHostname } from './validate';
+import { isHostname, isNote } from './validate';
+import { saveFile } from './notify.svelte';
+import { isAway } from './remote.svelte';
 
 const BANDS: Record<UfiWifiBand, string> = { '2.4': '2.4G', '5': '5G' };
 const RAT_NAME: Record<Rat, string> = { auto: '自动', sa: '5G SA', nsa: '5G NSA', lte: '仅 4G' };
@@ -47,9 +51,11 @@ function guardDock(): boolean {
   return true;
 }
 
-function startDock(rb: Rollback, title: string, sub: string, keep: boolean, onDone: () => void) {
-  dock({ title, sub, secs: rb.timeout, keep, autoOk: rb.autoConfirmAfter, rollback: rb, onKeep: onDone, onRevert: onDone });
-}
+/** 路由器又能连上（改动后手机没断开，或断开后重新连上了）就算网络通了 */
+const routerProbe = async () => { await conn.router!.board(); return true; };
+
+/** 制式切换后 F50 报告的网络类型；auto 不限 */
+const RAT_NET: Record<Rat, RegExp> = { auto: /./, sa: /^5G SA$/, nsa: /^5G NSA$/, lte: /^4G$/ };
 
 const mainGroup = () => s.proxies?.groups.find(g => g.type === 'Selector' && g.name !== keyLine.group)?.name ?? '代理';
 
@@ -68,7 +74,7 @@ export async function toggleRouterWifi(radioId: string) {
       await refreshWifi();
       toast(`${name} 已关闭`);
       addLog('ok', `${name} → 关`, '手机');
-      startDock(rb, `${name} 已关闭`, '90 秒后自动重新打开', true, () => refreshWifi());
+      startTx({ title: `${name} 已关闭`, sub: `${rb.timeout} 秒内不确认，路由器自动重新打开`, rollback: rb, keep: true, probe: routerProbe, onKeep: () => refreshWifi(), onRevert: () => refreshWifi() });
     } catch (e) { fail(e); }
   } else {
     try {
@@ -113,7 +119,7 @@ export async function toggleData() {
     await refreshUfi();
     toast(`移动数据 已${st.dataOn ? '关闭' : '开启'}`);
     addLog('ok', `移动数据 → ${st.dataOn ? '关' : '开'}`, '手机');
-    if (rb) startDock(rb, '移动数据 已关闭', '90 秒后自动重新打开', true, () => refreshUfi());
+    if (rb) startTx({ title: '移动数据 已关闭', sub: `${rb.timeout} 秒后自动重新打开`, rollback: rb, keep: true, restore: { op: 'ufi.setData', arg: true }, onKeep: () => refreshUfi(), onRevert: () => refreshUfi() });
   } catch (e) { fail(e); }
 }
 
@@ -195,10 +201,27 @@ export async function restartNetwork() {
 export async function backupRouter() {
   if (!conn.router) return;
   try {
-    const name = await conn.router.backup();
-    toast(`已生成 ${name}`);
+    // 装了插件：备份存在路由器的 /etc/homectl/backups，可以下载到手机、一键恢复
+    if (conn.plugin && s.has('backup')) {
+      await conn.plugin.createBackup();
+      s.backups = await conn.plugin.backups();
+      toast('已备份，可以在“更多 · 备份”里下载到手机');
+    } else {
+      const name = await conn.router.backup();
+      toast(`已生成 ${name}`);
+    }
     addLog('ok', '备份路由器配置', 'sysupgrade -b');
-    if (conn.plugin) s.backups = await conn.plugin.backups();
+  } catch (e) { fail(e); }
+}
+
+export async function downloadBackup(id: string) {
+  const p = conn.plugin;
+  if (!p) return;
+  try {
+    toast('正在从路由器读取备份…');
+    const bytes = await p.readBackup(id);
+    const where = await saveFile(id, bytes, 'application/gzip');
+    toast(`已保存到 ${where}`);
   } catch (e) { fail(e); }
 }
 
@@ -279,7 +302,10 @@ export async function closeConn(id: string, host: string) {
 
 export async function verifyKeyLine() {
   try {
-    const info = await checkKeyLine();
+    // 在外面时手机流量不过家里的代理：装了插件就由路由器核对，没装就说明原因
+    const away = isAway();
+    if (away && !s.has('exit-check')) { toast('在外面时手机流量不经过家里的代理，核对不准；装了路由器插件可以由路由器来核对'); return; }
+    const info = await checkKeyLine(away);
     if (!info) return;
     const same = !keyLine.expectIp || info.ip === keyLine.expectIp;
     toast(`出口 ${info.ip}${info.residential ? ' · 住宅 IP' : ''} · ${same ? '与期望一致' : '和期望的不一样'}`);
@@ -297,9 +323,9 @@ export async function routeDomain(domain: string, target: string, label: string,
   });
   if (!ok) return false;
   try {
-    await conn.plugin.addMyRule(domain, target);
-    s.myRules = await conn.plugin.myRules();
-    toast(`已添加：${domain} → ${label}`);
+    const r = await conn.plugin.addMyRule(domain, target);
+    await refreshMyRules();
+    toast(r?.pending ? `已添加：${domain} → ${label}，还要“写进代理配置”才生效` : `已添加：${domain} → ${label}，已生效`);
     addLog('ok', `规则 ${domain} → ${label}`, '我的规则');
     return true;
   } catch (e) { fail(e); return false; }
@@ -309,7 +335,24 @@ export async function removeRule(domain: string) {
   if (!conn.plugin) return;
   const ok = await ask({ title: '删除规则', what: domain, hz: false, ok: '删除', icon: 'plug', impact: [['i', '删掉后这个域名按订阅规则走']] });
   if (!ok) return;
-  try { await conn.plugin.removeMyRule(domain); s.myRules = await conn.plugin.myRules(); toast(`已删除 ${domain}`); } catch (e) { fail(e); }
+  try { await conn.plugin.removeMyRule(domain); await refreshMyRules(); toast(`已删除 ${domain}`); } catch (e) { fail(e); }
+}
+
+/** 把规则集写进代理配置：路由器上重启一次代理内核，所有经代理的连接会断开几秒 */
+export async function applyMyRules() {
+  const p = conn.plugin;
+  if (!p) return;
+  const ok = await ask({
+    title: '写进代理配置', what: '重启代理内核（nikki）',
+    impact: [['x', `所有经代理的连接会断开几秒，${keyLine.name} 也会断一下`], ['w', '视频、下载、语音通话会中断后重连'], ['i', '之后再加同样分组的规则不用再重启']],
+  });
+  if (!ok) return;
+  try {
+    await p.applyRules();
+    toast('已写进代理配置，代理内核正在重启');
+    addLog('ok', '我的规则写进代理配置', '重启代理内核');
+    setTimeout(() => { refreshMyRules(); refreshProxies(); }, 5000);
+  } catch (e) { fail(e); }
 }
 
 export async function stopKernel() { await toggleNikki(); }
@@ -329,8 +372,12 @@ export async function applyBands(picked: BandLock) {
   if (!ok) return;
   try {
     const rb = await u.lockBands(pick);
-    dock({
-      title: `F50 锁频 ${to}`, sub: '正在检测网络，不通会自动恢复', secs: rb.timeout, autoOk: rb.autoConfirmAfter, rollback: rb,
+    const want = [...pick.nr, ...pick.lte];
+    startTx({
+      title: `F50 锁频 ${to}`, sub: '正在检测网络，不通会自动恢复', rollback: rb, keep: true,
+      restore: { op: 'ufi.lockBands', arg: { nr: [...cur.nr], lte: [...cur.lte] } },
+      // 拨号恢复，并且已经驻留到锁定的频段上（解锁时不限），才算切换完成
+      probe: async () => { const st = await u.status(); return st.dataOn && (!want.length || st.signal.bands.some(b => want.includes(b))); },
       async onKeep() { s.bands = await u.bands(); addLog('ok', `F50 锁频 → ${to}`, '网络检测通过'); },
       async onRevert() { s.bands = await u.bands(); addLog('rb', `F50 锁频 ${to} → 已恢复`, '超时或手动'); },
     });
@@ -370,8 +417,10 @@ export async function setRat(r: Rat) {
   try {
     const rb = await u.setRat(r);
     s.rat = r;
-    dock({
-      title: `网络制式 ${nn}`, sub: '正在检测网络，不通会自动恢复', secs: rb.timeout, autoOk: rb.autoConfirmAfter, rollback: rb,
+    startTx({
+      title: `网络制式 ${nn}`, sub: '正在检测网络，不通会自动恢复', rollback: rb, keep: true,
+      restore: { op: 'ufi.setRat', arg: old },
+      probe: async () => { const st = await u.status(); return st.dataOn && RAT_NET[r].test(st.signal.network); },
       onKeep() { addLog('ok', `F50 网络制式 → ${nn}`, '网络检测通过'); },
       async onRevert() { s.rat = await u.rat(); addLog('rb', `F50 网络制式 ${nn} → 恢复${oldN}`, '超时或手动'); },
     });
@@ -398,10 +447,9 @@ export async function setAirplane(on: boolean) {
     await refreshUfi();
     toast(`飞行模式 已${on ? '开启' : '关闭'}`);
     if (rb) {
-      dock({
-        title: '飞行模式中', sub: '到时间自动关闭，重新连接 5G', secs: rb.timeout, autoOk: rb.autoConfirmAfter,
-        rollback: { ...rb, confirm: () => rb.revert() },
-        async onKeep() { await refreshUfi(); toast('飞行模式已关闭，5G 已重新连接'); },
+      startTx({
+        title: '飞行模式中', sub: '到时间自动关闭，重新连接 5G', rollback: rb,
+        messages: { revert: '飞行模式已关闭' },
         async onRevert() { await refreshUfi(); },
       });
     }
@@ -446,8 +494,8 @@ export async function setChannel(radioId: string, ch: string) {
   try {
     const rb = await conn.router.setWifiChannel(radioId, ch);
     await refreshWifi();
-    dock({
-      title: `${band} 信道已改为 ${ch}`, sub: `连回来后点「保留」，否则改回 ${old}`, secs: rb.timeout, keep: true, rollback: rb,
+    startTx({
+      title: `${band} 信道已改为 ${ch}`, sub: `连回来后会自动保留，否则改回 ${old}`, rollback: rb, keep: true, probe: routerProbe,
       onKeep() { addLog('ok', `${band} 信道 ${old} → ${ch}`, '手机确认'); },
       async onRevert() { await refreshWifi(); addLog('rb', `${band} 信道 → 恢复 ${old}`, '未确认'); },
     });
@@ -477,7 +525,23 @@ export async function setClientPolicy(mac: string, policy: ClientPolicy) {
     const ok = await ask({ title: '本机改为全部直连', what: `${c.name} · ${c.mac}`, hz: false, ok: '改为直连', icon: 'home', impact: [['w', `这台手机访问 ${keyLine.name} 的网站会用本地 IP`], ['i', '只影响这一台，其他设备不变']] });
     if (!ok) return;
   }
-  try { await p.setClientPolicy(mac, policy); await refreshClients(); toast(`${c.name} → ${pol.name}`); addLog('ok', `${c.name} 代理方式 → ${pol.name}`, '插件访问控制'); } catch (e) { fail(e); }
+  try {
+    // “全部代理”走哪个分组：第一次用订阅里兜底规则（MATCH）的分组，之后插件记住
+    let group: string | undefined;
+    if (policy === 'proxy') {
+      group = (await p.rulesState().catch(() => null))?.proxyGroup;
+      if (!group) {
+        const rules = s.rules.length ? s.rules : (await conn.mihomo?.getRules().catch(() => [])) ?? [];
+        group = rules.find(r => r.type === 'MATCH')?.proxy;
+      }
+      if (!group) { toast('读不到兜底规则（MATCH）走的分组，先打开代理页刷新一下'); return; }
+    }
+    const r = await p.setClientPolicy(mac, policy, group);
+    await refreshClients();
+    if (r?.pending) { await refreshMyRules(); toast(`${c.name} → ${pol.name}，还要在代理页“我的规则”里写进代理配置才生效`); }
+    else toast(`${c.name} → ${pol.name}`);
+    addLog('ok', `${c.name} 代理方式 → ${pol.name}${group ? `（${group}）` : ''}`, '插件');
+  } catch (e) { fail(e); }
 }
 
 export async function setClientLimit(mac: string, mbps: number) {
@@ -486,7 +550,23 @@ export async function setClientLimit(mac: string, mbps: number) {
   try { await p.setClientLimit(mac, mbps); await refreshClients(); toast(mbps ? `${c.name} 限速 ${mbps} Mbps` : `${c.name} 已取消限速`); } catch (e) { fail(e); }
 }
 
-/** 只能用合法主机名：名字写进 DHCP 的 host 段；中文备注要等插件 */
+/** 中文备注存在路由器插件里（homectl 的 uci 配置），空字符串表示清除，界面上回到主机名 */
+export async function setClientNote(mac: string, note: string): Promise<boolean> {
+  const p = conn.plugin, c = s.clients.find(x => x.mac === mac);
+  const n = note.trim();
+  if (!p || !c) return false;
+  if (n && !isNote(n)) { toast('备注最多 24 个字，不能有引号和反斜杠'); return false; }
+  const before = c.name;
+  try {
+    await p.setClientNote(mac, n || null);
+    await refreshClients();
+    toast(n ? `备注改为 ${n}` : '已清除备注');
+    addLog('ok', n ? `${before} 备注为 ${n}` : `${before} 清除备注`, '插件');
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+/** 只能用合法主机名：名字写进 DHCP 的 host 段；中文备注走插件 */
 export async function renameClient(mac: string, name: string): Promise<boolean> {
   const c = s.clients.find(x => x.mac === mac);
   const n = name.trim();
@@ -519,11 +599,12 @@ export async function setClientBlocked(mac: string, on: boolean) {
     if (!ok) return;
   }
   try {
-    const rb = await p.setClientBlocked(mac, on);
+    // 暂停本机：路由器 5 分钟后自己恢复（手机暂停后可能就连不上 App 了）
+    const rb = await p.setClientBlocked(mac, on, on && c.isSelf ? { revertSecs: 300 } : undefined);
     await refreshClients();
     toast(`${c.name} 已${on ? '暂停' : '恢复'}上网`);
     addLog('ok', `${c.name} ${on ? '暂停上网' : '恢复上网'}`, '手机');
-    if (rb) { closeSheet(); dock({ title: `${c.name} 已暂停上网`, sub: '5 分钟后自动恢复', secs: rb.timeout, keep: true, rollback: rb, onKeep() {}, onRevert() { refreshClients(); } }); }
+    if (rb) { closeSheet(); startTx({ title: `${c.name} 已暂停上网`, sub: '5 分钟后自动恢复', rollback: rb, keep: true, onRevert() { refreshClients(); } }); }
   } catch (e) { fail(e); }
 }
 
@@ -551,6 +632,38 @@ export async function setKeyLineAlert(on: boolean) {
   if (!p || !t) return;
   s.thresholds = { ...t, keyLineExit: on };
   await p.setThresholds({ keyLineExit: on });
+  // 路由器自己每 10 分钟核对一次，需要知道核对地址和期望出口
+  if (s.has('exit-check')) {
+    const url = on && keyLine.checkUrl && keyLine.expectIp ? keyLine.checkUrl : null;
+    await p.setExitWatch(url, keyLine.expectIp).catch(e => fail(e));
+  }
+}
+
+/** 推送地址：只接受 http(s)，不能有空白、引号和 shell 字符（插件会再校验一遍） */
+export async function setAlertWebhook(url: string): Promise<boolean> {
+  const p = conn.plugin, t = s.thresholds;
+  const v = url.trim();
+  if (!p || !t) return false;
+  if (v && (!/^https?:\/\/\S+$/.test(v) || /[$`'"\\<>|;{}]/.test(v) || v.length > 300)) { toast('推送地址要以 http:// 或 https:// 开头，不能有空格、引号'); return false; }
+  try {
+    await p.setThresholds({ webhook: v });
+    s.thresholds = { ...t, webhook: v };
+    toast(v ? '已设置推送地址' : '已取消推送');
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+/** 套餐总量和每月重置日；总量 0 表示不设套餐 */
+export async function setQuota(quota: number, resetDay: number, dayQuota?: number): Promise<boolean> {
+  const p = conn.plugin;
+  if (!p) return false;
+  try {
+    await p.setQuota(quota, resetDay, dayQuota);
+    s.usage = await p.usage();
+    toast(quota ? `套餐 ${Math.round(quota / 1024 ** 3)} GB，每月 ${resetDay} 日重置` : '已取消套餐');
+    addLog('ok', quota ? `套餐 → ${Math.round(quota / 1024 ** 3)} GB · ${resetDay} 日重置` : '取消套餐', '手机');
+    return true;
+  } catch (e) { fail(e); return false; }
 }
 
 export async function toggleTask(id: string) {
@@ -562,23 +675,88 @@ export async function toggleTask(id: string) {
   addLog('ok', `定时任务「${t.name}」→ ${t.enabled ? '停用' : '启用'}`, 'cron');
 }
 
-export const TASK_TEMPLATES: [string, 'moon' | 'power' | 'cell' | 'spark' | 'gauge' | 'leaf', string, string][] = [
-  ['夜间关闭 Wi-Fi', 'moon', '每天 01:00 – 07:00', '0 1 * * *'],
-  ['定时重启路由器', 'power', '每周日 05:00', '0 5 * * 0'],
-  ['晚高峰换频段', 'cell', '每天 19:00 锁 n78，23:00 恢复', '0 19 * * *'],
-  ['定时切换场景', 'spark', '工作日 09:00 切「专注」', '0 9 * * 1-5'],
-  ['每天测速', 'gauge', '每天 03:00', '0 3 * * *'],
-  ['流量快用完时省流', 'leaf', '月流量 > 90% 自动切「省流」', '*/30 * * * *'],
+/**
+ * 新建定时任务的模板：都是路由器自己能做的事（插件的动作白名单）。
+ * pair：同时建一个“恢复”的任务，比如夜里关 Wi-Fi、早上再打开。
+ */
+export interface TaskTemplate {
+  name: string;
+  icon: TaskIcon;
+  time: string;
+  repeat: Repeat;
+  action: string;
+  desc: string;
+  pair?: { name: string; time: string; action: string };
+  /** 要选一个场景 */
+  scene?: boolean;
+}
+export const TASK_TEMPLATES: TaskTemplate[] = [
+  { name: '夜间关闭 Wi-Fi', icon: 'moon', time: '01:00', repeat: 'daily', action: 'wifi:all:off', desc: '到点关掉全部 Wi-Fi，早上 07:00 再打开', pair: { name: '早上打开 Wi-Fi', time: '07:00', action: 'wifi:all:on' } },
+  { name: '定时重启路由器', icon: 'power', time: '05:00', repeat: 'sunday', action: 'reboot', desc: '全家断网约 1 分钟' },
+  { name: '定时切换场景', icon: 'spark', time: '09:00', repeat: 'workday', action: 'scene:', desc: '到点切到选好的场景', scene: true },
+  { name: '每天更新订阅', icon: 'sync', time: '04:00', repeat: 'daily', action: 'sub_update', desc: '让代理内核重新拉取全部订阅' },
+  { name: '每天备份配置', icon: 'leaf', time: '03:00', repeat: 'daily', action: 'backup', desc: '存在路由器上，最多留 8 份' },
+  { name: '夜间关闭 2.4G', icon: 'moon', time: '00:30', repeat: 'daily', action: 'wifi:2g:off', desc: '5G 照常，早上 07:00 打开 2.4G', pair: { name: '早上打开 2.4G', time: '07:00', action: 'wifi:2g:on' } },
 ];
 
-export async function addTaskFromTemplate(i: number) {
+export async function addTaskFromTemplate(tp: TaskTemplate, time: string, repeat: Repeat, sceneId?: string): Promise<boolean> {
   const p = conn.plugin;
-  if (!p) return;
-  const [name, icon, schedule, cron] = TASK_TEMPLATES[i];
-  await p.addTask({ name, icon, schedule, cron, enabled: true });
-  s.tasks = await p.tasks();
-  closeSheet();
-  toast(`已新建「${name}」，可以再改时间`);
+  if (!p) return false;
+  const c = buildCron(time, repeat);
+  if (!c) { toast('时间格式不对'); return false; }
+  const action = tp.scene ? `scene:${sceneId ?? ''}` : tp.action;
+  if (tp.scene && !sceneId) { toast('先选一个场景'); return false; }
+  const name = tp.scene ? `切到「${s.scenes.find(x => x.id === sceneId)?.name ?? ''}」` : tp.name;
+  try {
+    await p.addTask({ name, icon: tp.icon, ...c, action, enabled: true });
+    if (tp.pair) {
+      const c2 = buildCron(tp.pair.time, repeat)!;
+      await p.addTask({ name: tp.pair.name, icon: 'sync', ...c2, action: tp.pair.action, enabled: true });
+    }
+    s.tasks = await p.tasks();
+    closeSheet();
+    toast(`已新建「${name}」${tp.pair ? `和「${tp.pair.name}」` : ''}，由路由器定时执行`);
+    addLog('ok', `新建定时任务「${name}」`, c.schedule);
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+/** 场景说明的第二行：前两步的简述 */
+const sceneDesc = (lines: ImpactLine[]) => lines.slice(0, 2).map(l => l[1].replace(/（.*）$/, '')).join('\n');
+
+export async function saveScene(sc: { id?: string; name: string; icon: Scene['icon']; actions: string[]; lines: ImpactLine[] }): Promise<boolean> {
+  const p = conn.plugin;
+  if (!p) return false;
+  try {
+    await p.saveScene({ id: sc.id, name: sc.name, icon: sc.icon, actions: sc.actions, desc: sceneDesc(sc.lines) });
+    await refreshScenes();
+    closeSheet();
+    toast(`已保存场景「${sc.name}」`);
+    addLog('ok', `${sc.id ? '修改' : '新建'}场景「${sc.name}」`, `${sc.actions.length} 步`);
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+export async function deleteScene(id: string) {
+  const p = conn.plugin, sc = s.scenes.find(x => x.id === id);
+  if (!p || !sc) return;
+  const ok = await ask({ title: `删除场景「${sc.name}」`, what: `${(sc.actions ?? []).length} 步`, hz: false, ok: '删除', icon: 'x', impact: [['i', '切到这个场景的定时任务会一起删掉']] });
+  if (!ok) return;
+  try {
+    await p.deleteScene(id);
+    await refreshScenes();
+    if (s.has('tasks')) s.tasks = await p.tasks();
+    closeSheet();
+    toast(`已删除「${sc.name}」`);
+  } catch (e) { fail(e); }
+}
+
+export async function removeTask(id: string) {
+  const p = conn.plugin, t = s.tasks.find(x => x.id === id);
+  if (!p || !t) return;
+  const ok = await ask({ title: '删除定时任务', what: `${t.name} · ${t.schedule}`, hz: false, ok: '删除', icon: 'x', impact: [['i', '路由器上的这个定时任务会被去掉']] });
+  if (!ok) return;
+  try { await p.removeTask(id); s.tasks = await p.tasks(); toast(`已删除「${t.name}」`); addLog('ok', `删除定时任务「${t.name}」`, 'cron'); } catch (e) { fail(e); }
 }
 
 export async function restoreBackup(id: string, label: string) {

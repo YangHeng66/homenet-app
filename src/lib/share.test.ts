@@ -76,6 +76,15 @@ describe('配置导入导出', () => {
     expect(await decodeProfile(enc({ name: 'x', keyLines: [] }))).toEqual({ ok: false, reason: 'invalid' });
   });
 
+  it('Tailscale 备用地址跟着导出导入；不合法的拒绝', async () => {
+    const q: Profile = { ...p, router: { ...p.router!, remoteUrl: 'http://tr3000.example.ts.net' }, ufi: { ...p.ufi!, remoteUrl: 'http://100.64.0.1:2333' } };
+    const r = await decodeProfile(await encodeProfile(q));
+    expect(r.ok && r.profile.router).toEqual({ url: 'http://192.168.1.1', username: 'root', remoteUrl: 'http://tr3000.example.ts.net' });
+    expect(r.ok && r.profile.ufi).toEqual({ url: 'http://192.168.0.1:2333', remoteUrl: 'http://100.64.0.1:2333' });
+    const bad = 'homenet:1:' + btoa(JSON.stringify({ name: 'x', keyLines: [], router: { url: 'http://192.168.1.1', remoteUrl: 'not a url' } })).replace(/=+$/, '');
+    expect((await decodeProfile(bad)).ok).toBe(false);
+  });
+
   it('多余字段丢掉，不会混进配置', async () => {
     const enc = (o: unknown) => 'homenet:1:' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const r = await decodeProfile(enc({ name: 'x', demo: true, allowPublic: true, evil: 1, router: { url: 'http://10.0.0.1', extra: 2 }, keyLines: [] }));

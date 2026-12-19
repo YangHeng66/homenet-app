@@ -2,12 +2,13 @@
   import { onMount } from 'svelte';
   import { store as s, conn, keyLine, serviceName, settings, keyLineMember, connKind, deviceName, refreshProxyPage, refreshConns, refreshTop } from '../../lib/store.svelte';
   import { poll } from '../../lib/poll';
-  import { setMode, selectNode, testGroup, verifyKeyLine, updateAllSubs, updateSub, closeAllConns, closeConn, removeRule, routeDomain, toggleNikki } from '../../lib/actions';
+  import { setMode, selectNode, testGroup, verifyKeyLine, updateAllSubs, updateSub, closeAllConns, closeConn, removeRule, routeDomain, toggleNikki, applyMyRules } from '../../lib/actions';
   import { probe, type ProbeResult } from '../../lib/rules';
   import { ago, gb, latClass, latText, rateText, ymd } from '../../lib/format';
   import Icon from '../parts/Icon.svelte';
   import Ring from '../parts/Ring.svelte';
   import ModuleError from '../parts/ModuleError.svelte';
+  import PluginNeeded from '../parts/PluginNeeded.svelte';
   import { editCurrentProfile } from '../../lib/profile-actions';
 
   onMount(() => {
@@ -226,7 +227,13 @@
 
   {#if conn.plugin && s.has('my-rules')}
     <section class="card">
-      <div class="ghead"><div class="t"><b>我的规则</b><small>排在订阅规则前面，优先生效</small></div></div>
+      <div class="ghead"><div class="t"><b>我的规则</b><small>排在订阅规则前面，优先生效 · 订阅更新不会覆盖</small></div></div>
+      {#if s.rulesPending}
+        <div class="pending-rules">
+          <p><Icon name="warn" /><span>有新的目标分组还没写进代理配置，这几条规则暂时不生效。写进去要重启一次代理内核，所有经代理的连接（包括{keyLine.name}）会断开几秒；之后再加同样分组的规则就不用重启了。</span></p>
+          <button class="btn sm" onclick={applyMyRules}>写进代理配置</button>
+        </div>
+      {/if}
       <ul class="myrules">
         {#each s.myRules as r (r.domain)}
           <li><span class="d">{r.domain}<small>DOMAIN-SUFFIX · {ymd(r.addedAt).slice(5)} 添加</small></span><span class="g">{label(r.target)}</span><button class="x" aria-label="删除" onclick={() => removeRule(r.domain)}><Icon name="x" /></button></li>
@@ -234,6 +241,13 @@
           <li class="empty">还没有。在「这个网址走哪里」查完后可以一键添加。</li>
         {/each}
       </ul>
+    </section>
+  {/if}
+
+  {#if s.needPlugin}
+    <section class="card pad">
+      <div class="lbl">我的规则 · 流量排行</div>
+      <PluginNeeded what="把常用网址固定走某个分组（我的规则）、按设备的流量排行" />
     </section>
   {/if}
 

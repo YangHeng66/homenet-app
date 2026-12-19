@@ -103,7 +103,7 @@
   </section>
 
   <section class="card pad full">
-    <div class="lbl">信号趋势<span class="r"><span class="seg-mini"><button class="on">实时</button><button onclick={() => toast('24 小时趋势要等插件记录（M3）')}>24 小时</button></span></span></div>
+    <div class="lbl">信号趋势<span class="r"><span class="seg-mini"><button class="on">实时</button><button onclick={() => toast('24 小时信号趋势要路由器插件能读 F50，还没做')}>24 小时</button></span></span></div>
     <svg class="chart" viewBox="0 0 300 120" preserveAspectRatio="none">
       <path d="M0 30H300M0 60H300M0 90H300" stroke="var(--line)" fill="none" />
       <path d={rs} stroke="var(--lime)" stroke-width="2" fill="none" vector-effect="non-scaling-stroke" />

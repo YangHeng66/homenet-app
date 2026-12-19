@@ -3,7 +3,11 @@
   import { store as s, go, loadCore, boot } from '../lib/store.svelte';
   import { ui, toast, closeTopLayer } from '../lib/ui.svelte';
   import { onBackButton, onAppActive } from '../lib/native';
-  import { pausePolling, resumePolling } from '../lib/poll';
+  import { pausePolling, resumePolling, poll } from '../lib/poll';
+  import { tx, recoverTx, wireTx } from '../lib/txn.svelte';
+  import { initWatch, runWatch } from '../lib/watch-run.svelte';
+  import NotifyPreview from './NotifyPreview.svelte';
+  import { isNative } from '../lib/native';
   import Header from './Header.svelte';
   import Nav from './Nav.svelte';
   import Dock from './Dock.svelte';
@@ -26,6 +30,9 @@
     if (s.view !== 'app') return;
     const my = s.session;
     untrack(() => (ready = false));
+    // 上次没确认就被杀掉的改动、定期检查的状态，都按当前配置接着处理
+    untrack(() => { recoverTx(); initWatch(); });
+    const offWatch = poll(() => runWatch(), false);
     // 局域网正常时首屏数据一两百毫秒就回来；设备离线时不等满超时，1.2 秒后先渲染，让“正在连接”和错误卡顶上
     const first = untrack(loadCore);
     Promise.race([first, new Promise(r => setTimeout(r, 1200))]).finally(() => {
@@ -34,10 +41,12 @@
       // 首页数据画出来的时刻；经 WebView 调试接口读这个 mark 来量冷启动
       if (!marked) { marked = true; requestAnimationFrame(() => performance.mark('homenet-first-data')); }
     });
+    return offWatch;
   });
 
   onMount(() => {
     boot();
+    wireTx();
     onBackButton(() => {
       if (closeTopLayer()) return true;
       if (s.page !== 'home') { go('home'); return true; }
@@ -45,7 +54,7 @@
     }, () => toast('再按一次退出'));
     onAppActive(active => {
       document.documentElement.classList.toggle('bg', !active);
-      if (active) resumePolling(); else pausePolling();
+      if (active) { resumePolling(); tx.tick(); } else pausePolling();
     });
   });
 </script>
@@ -87,3 +96,4 @@
 <ConfirmSheet />
 <DetailSheet />
 <div class="toast" class:show={ui.toastOn} role="status">{ui.toast}</div>
+{#if !isNative}<NotifyPreview />{/if}

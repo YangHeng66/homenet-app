@@ -4,7 +4,7 @@
  */
 import type {
   AlertItem, AlertThresholds, BackupItem, BandLock, ClientControl, Connectors, ConnectionsSnapshot,
-  ExitInfo, KeyLine, LogEntry, MyRule, PluginFeature, PortSettings, Profile, ProxyMode, ProxyProvider,
+  ExitInfo, KeyLine, LogEntry, MyRule, PluginFeature, PluginInfo, PluginLimitKey, PortSettings, Profile, ProxyMode, ProxyProvider,
   ProxySnapshot, Rat, RouterBoard, RouterClient, RouterStatus, Rule, ScheduledTask, Scene, Sms,
   UfiDeviceToggles, UfiStatus, UfiWifi, UsageMonth, UsbMode, WifiRadio, MihomoConnection, LogStatus,
 } from './types';
@@ -16,6 +16,9 @@ import { Backoff, describeError, fence, StaleError, type ErrorView, type ModuleK
 import { beforeEachTick, setPollInterval } from './poll';
 import { setSystemBars } from './native';
 import { planReach } from './reach';
+import { applyControls, markSelf } from './clients';
+import { netInfo } from './notify.svelte';
+import { isConnectorError } from './errors';
 
 export type Page = 'home' | 'proxy' | 'dev' | 'more';
 export type Theme = 'auto' | 'dark' | 'light';
@@ -26,16 +29,31 @@ const MB = 1024 * 1024;
 
 /* ───────── 设置（只存在这台手机上） ───────── */
 
+export type NotifyMode = 'app' | 'sys' | 'bg';
+
+/** 这台手机自己做的检查（不需要路由器插件），规则见 watch.ts */
+export interface WatchSettings {
+  mode: NotifyMode;
+  offline: boolean;
+  /** F50 温度门限，null 表示不检查 */
+  temp: number | null;
+  exit: boolean;
+}
+
 interface Settings {
   theme: Theme;
   holdMs: number;
   refresh: number;
   saver: boolean;
+  watch: WatchSettings;
 }
 const SETTINGS_KEY = 'homenet.settings';
 function readSettings(): Settings {
-  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false };
-  try { return { ...def, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return def; }
+  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false, watch: { mode: 'app', offline: true, temp: 60, exit: true } };
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    return { ...def, ...saved, watch: { ...def.watch, ...saved.watch } };
+  } catch { return def; }
 }
 
 export const settings = $state<Settings>(readSettings());
@@ -82,6 +100,9 @@ let session = 0;
 
 export type Health = ErrorView | 'ok';
 
+/** 路由器插件：none 没有路由器（不适用）；checking 探测中；missing 没装；error 探测失败（比如连不上路由器） */
+export type PluginState = 'none' | 'checking' | 'missing' | 'ok' | 'error';
+
 class Store {
   /** 每次切换配置加一；界面用它整页重建 */
   session = $state(0);
@@ -91,6 +112,8 @@ class Store {
   health = $state.raw<Partial<Record<ModuleKey, Health>>>({});
   page = $state<Page>('home');
   features = $state.raw<PluginFeature[]>([]);
+  pluginState = $state<PluginState>('none');
+  pluginInfo = $state.raw<PluginInfo | null>(null);
 
   board = $state.raw<RouterBoard | null>(null);
   status = $state.raw<RouterStatus | null>(null);
@@ -108,6 +131,8 @@ class Store {
   providers = $state.raw<ProxyProvider[]>([]);
   rules = $state.raw<Rule[]>([]);
   myRules = $state.raw<MyRule[]>([]);
+  /** 我的规则里有还没写进代理配置的目标分组（要重启一次代理内核） */
+  rulesPending = $state(false);
   top = $state.raw<{ name: string; bytes: number; via: string }[]>([]);
 
   ufi = $state.raw<UfiStatus | null>(null);
@@ -141,10 +166,14 @@ class Store {
   reachAt = $state(0);
 
   has(f: PluginFeature) { return this.features.includes(f); }
+  /** 插件装了但这项用不了的原因 */
+  limit(k: PluginLimitKey) { return this.pluginInfo?.limits[k]; }
+  /** 有路由器、但确认没装插件：界面显示安装说明 */
+  get needPlugin() { return this.pluginState === 'missing'; }
 
   /** 切换配置时清空上一套的快照 */
   reset() {
-    this.health = {}; this.features = [];
+    this.health = {}; this.features = []; this.pluginState = 'none'; this.pluginInfo = null;
     this.board = null; this.status = null; this.clients = []; this.controls = {}; this.radios = []; this.nikkiRunning = true;
     this.mihomoVersion = ''; this.mode = 'rule'; this.proxies = null; this.exits = {}; this.conns = null; this.providers = []; this.rules = []; this.myRules = []; this.top = [];
     this.ufi = null; this.ufiWifi = null; this.bands = null; this.usb = 'rndis'; this.rat = 'auto'; this.toggles = null; this.sms = [];
@@ -227,7 +256,7 @@ export const moduleError = (m: ModuleKey): ErrorView | undefined => {
 
 export async function loadCore() {
   const tasks: Promise<unknown>[] = [];
-  if (conn.plugin) tasks.push(conn.plugin.features().then(f => (s.features = f)).catch(() => {}));
+  if (conn.plugin) tasks.push(probePlugin());
   const r = conn.router;
   if (r) tasks.push(refreshRouter(), track('router', () => r.board()).then(b => { if (b) s.board = b; }));
   if (conn.mihomo) {
@@ -244,6 +273,24 @@ export async function loadCore() {
   }
   if (keyLine.group && conn.mihomo) checkKeyLine().catch(() => {});
   seedHistory();
+}
+
+/** 探测路由器上装没装插件；连不上路由器时记成 error，下次 loadCore / 重试再探测 */
+export async function probePlugin() {
+  const p = conn.plugin;
+  if (!p) { s.pluginState = 'none'; return; }
+  s.pluginState = 'checking';
+  try {
+    const info = await p.info();
+    s.pluginInfo = info;
+    s.features = info.features;
+    s.pluginState = 'ok';
+  } catch (e) {
+    if (e instanceof StaleError) return;
+    s.pluginInfo = null;
+    s.features = [];
+    s.pluginState = isConnectorError(e) && e.kind === 'unsupported' ? 'missing' : 'error';
+  }
 }
 
 /** 演示模式下先铺一段曲线，和设计稿一样一打开就有图；真实设备从第一次采样开始 */
@@ -287,13 +334,18 @@ export async function refreshRouter() {
 export async function refreshClients() {
   const r = conn.router;
   if (!r) return;
-  const list = await track('router', () => r.clients());
-  if (!list) return;
-  s.clients = list;
-  if (conn.plugin && s.has('client-policy')) {
+  const raw = await track('router', () => r.clients());
+  if (!raw) return;
+  const me = await netInfo();
+  let list = markSelf(raw, me?.wifiIp);
+  if (conn.plugin && s.pluginState === 'ok') {
     const ctl = await conn.plugin.clientControls().catch(() => null);
-    if (ctl) s.controls = Object.fromEntries(ctl.map(c => [c.mac, c]));
+    if (ctl) {
+      s.controls = Object.fromEntries(ctl.map(c => [c.mac, c]));
+      list = applyControls(list, ctl);
+    }
   }
+  s.clients = list;
 }
 
 export async function refreshWifi() {
@@ -326,10 +378,18 @@ export async function refreshProxyPage() {
     track('mihomo', () => m.getProviders()).then(p => { if (p) s.providers = p; }),
     track('mihomo', () => m.getRules()).then(r => { if (r) s.rules = r; }),
   ];
-  if (conn.plugin && s.has('my-rules')) tasks.push(conn.plugin.myRules().then(r => (s.myRules = r)));
+  if (conn.plugin && s.has('my-rules')) tasks.push(refreshMyRules());
   if (conn.plugin && s.has('traffic-top')) tasks.push(refreshTop('domain'));
   if (!s.clients.length) tasks.push(refreshClients());
   await Promise.allSettled(tasks);
+}
+
+export async function refreshMyRules() {
+  const p = conn.plugin;
+  if (!p || !s.has('my-rules')) return;
+  const [r, st] = await Promise.all([p.myRules(), p.rulesState().catch(() => ({ pending: false }))]);
+  s.myRules = r;
+  s.rulesPending = st.pending;
 }
 
 export async function refreshTop(by: 'domain' | 'device') {
@@ -368,7 +428,7 @@ export async function loadRouterPage() {
     refreshRouter(), refreshClients(), refreshWifi(),
     !s.board && r && track('router', () => r.board()).then(b => { if (b) s.board = b; }),
     conn.plugin && s.has('wan-watchdog') && conn.plugin.ports().then(p => (s.ports = p)),
-    conn.plugin && conn.plugin.wanEvents().then(e => (s.wanEvents = e)),
+    conn.plugin && s.has('wan-events') && conn.plugin.wanEvents().then(e => (s.wanEvents = e)),
   ]);
 }
 
@@ -388,11 +448,11 @@ export async function loadMore() {
   const p = conn.plugin;
   if (!p) return;
   await Promise.allSettled([
-    refreshAlerts(),
-    p.tasks().then(t => (s.tasks = t)),
-    p.usage().then(u => (s.usage = u)),
-    p.backups().then(b => (s.backups = b)),
-    p.log().then(l => (s.log = l)),
+    s.has('alerts') && refreshAlerts(),
+    s.has('tasks') && p.tasks().then(t => (s.tasks = t)),
+    s.has('usage') && p.usage().then(u => (s.usage = u)),
+    s.has('backup') && p.backups().then(b => (s.backups = b)),
+    s.has('log') && p.log().then(l => (s.log = l)),
   ]);
 }
 
@@ -405,9 +465,12 @@ export async function retryAll() {
 }
 
 export async function addLog(status: LogStatus, action: string, detail: string) {
-  if (!conn.plugin) return;
-  await conn.plugin.addLog({ status, action, detail });
-  s.log = await conn.plugin.log();
+  if (!conn.plugin || !s.has('log')) return;
+  // 操作记录写失败不影响操作本身
+  try {
+    await conn.plugin.addLog({ status, action, detail });
+    s.log = await conn.plugin.log();
+  } catch { /* 下次刷新再读 */ }
 }
 
 const REACH_SITES: [string, string][] = [['Claude', 'claude.ai'], ['Google', 'www.google.com'], ['GitHub', 'github.com'], ['YouTube', 'www.youtube.com'], ['哔哩哔哩', 'www.bilibili.com']];
@@ -438,10 +501,16 @@ export async function refreshReach() {
 
 /* ───────── 重点线路 ───────── */
 
-export async function checkKeyLine(): Promise<ExitInfo | null> {
+/**
+ * 核对重点线路出口。viaRouter：在外面（经 Tailscale）时手机流量不过家里的代理，
+ * 改由路由器插件经代理内核的 mixed 端口去请求核对地址。
+ */
+export async function checkKeyLine(viaRouter = false): Promise<ExitInfo | null> {
   if (!conn.mihomo || !keyLine?.checkUrl) return null;
   const member = keyLineMember();
-  const info = await conn.mihomo.checkExit(keyLine.group, keyLine.checkUrl);
+  const useRouter = viaRouter && !!conn.plugin && s.has('exit-check');
+  if (viaRouter && !useRouter) return null;
+  const info = useRouter ? await conn.plugin!.checkExit(keyLine.checkUrl) : await conn.mihomo.checkExit(keyLine.group, keyLine.checkUrl);
   if (member) s.exits = { ...s.exits, [member]: info };
   return info;
 }

@@ -333,24 +333,27 @@ describe('UFI 连接器：可回滚的操作', () => {
     expect(d.s.posts).toHaveLength(2);
   });
 
-  it('setData(false)：返回 Rollback，到点没确认由 App 重新连上', async () => {
-    vi.useFakeTimers();
+  it('setData(false)：返回由 App 计时的 Rollback，revert 重新连上', async () => {
     const d = f50();
     const rb = await make(d).setData(false);
     expect(d.s.posts.at(-1)).toMatchObject({ goformId: 'DISCONNECT_NETWORK' });
-    expect(rb).toMatchObject({ timeout: 90 });
-    await vi.advanceTimersByTimeAsync(89_000);
-    expect(d.s.posts).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2_000);
+    expect(rb).toMatchObject({ timeout: 90, revertBy: 'app', canRevertNow: true });
+    await rb!.revert();
     expect(d.s.posts.at(-1)).toMatchObject({ goformId: 'CONNECT_NETWORK' });
   });
 
-  it('confirm 之后不再自动恢复', async () => {
+  it('连接器自己不计时：到点写回由事务层负责（tx.ts），App 被杀后也不会在半路写回', async () => {
     vi.useFakeTimers();
+    const d = f50();
+    await make(d).setData(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(d.s.posts).toHaveLength(1);
+  });
+
+  it('confirm 之后 revert 不再写回', async () => {
     const d = f50();
     const rb = await make(d).setRat('lte');
     await rb.confirm();
-    await vi.advanceTimersByTimeAsync(120_000);
     await rb.revert();
     expect(d.s.posts).toHaveLength(1);
   });

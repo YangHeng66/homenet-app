@@ -26,6 +26,22 @@
 
         </activity>
 
+        <!-- 待确认改动的常驻通知；安卓 14 起是 shortService（最长约 3 分钟，不需要额外权限） -->
+        <service
+            android:name=".PendingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- 后台定期检查（JobScheduler） -->
+        <service
+            android:name=".WatchJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".TxActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -40,4 +56,10 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 安卓 13 起发通知要运行时授权 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 待确认改动的常驻通知用前台服务 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 后台检查在手机重启后继续（JobInfo.setPersisted） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

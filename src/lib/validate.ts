@@ -22,6 +22,14 @@ export function normalizeUrl(raw: string, defaultPort?: number): string | null {
   return u.toString().replace(/\/$/, '');
 }
 
+/** 订阅地址的问题，没问题返回空串。规则和插件的 sub_url_ok 一致 */
+export function subUrlError(raw: string): string {
+  const t = raw.trim();
+  if (!/^https?:\/\//i.test(t)) return '要以 http:// 或 https:// 开头';
+  if (/[\s"'`\\]/.test(t) || t.length > 600) return '地址里有空格或引号，或者太长';
+  try { return new URL(t).pathname === '/' && !new URL(t).search ? '地址不完整，后面还有路径' : ''; } catch { return '地址格式不对'; }
+}
+
 export function parseDomains(raw: string): string[] {
   return [...new Set(raw.split(/[\s,，]+/).map(normalizeHost).filter(Boolean))];
 }

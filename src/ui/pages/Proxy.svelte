@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { store as s, conn, keyLine, serviceName, settings, keyLineMember, connKind, deviceName, refreshProxyPage, refreshConns, refreshTop } from '../../lib/store.svelte';
+  import { store as s, conn, keyLine, serviceName, settings, keyLineMember, connKind, deviceName, refreshProxyPage, refreshConns, refreshRouter, refreshTop } from '../../lib/store.svelte';
   import { poll } from '../../lib/poll';
   import { setMode, selectNode, testGroup, verifyKeyLine, updateAllSubs, updateSub, closeAllConns, closeConn, removeRule, routeDomain, toggleNikki, applyMyRules } from '../../lib/actions';
   import { probe, type ProbeResult } from '../../lib/rules';
@@ -8,10 +8,12 @@
   import Icon from '../parts/Icon.svelte';
   import Ring from '../parts/Ring.svelte';
   import ModuleError from '../parts/ModuleError.svelte';
+  import SubCard from '../parts/SubCard.svelte';
   import PluginNeeded from '../parts/PluginNeeded.svelte';
   import { editCurrentProfile } from '../../lib/profile-actions';
 
   onMount(() => {
+    refreshRouter();
     refreshProxyPage();
     return poll(refreshConns, false);
   });
@@ -106,7 +108,14 @@
       <div class="actions"><button class="btn pri" onclick={editCurrentProfile}>修改配置</button></div>
     </section>
   {:else}
-  {#if !s.proxies}<ModuleError module="mihomo" />{:else}
+  {#if serviceName() && !s.nikkiRunning}
+    <section class="card pad full">
+      <div class="lbl">{kind}<span class="r mono bad">已停止</span></div>
+      <p class="hint2"><Icon name="info" /><span>现在所有设备都是直连，出口是本地 IP。启动后十几秒恢复分流。</span></p>
+      <div class="actions"><button class="btn pri" onclick={toggleNikki}>启动 {kind}</button></div>
+    </section>
+  {/if}
+  {#if !s.proxies}{#if s.nikkiRunning}<ModuleError module="mihomo" />{/if}{:else}
   <div class="modes full">
     {#each MODES as [m, n] (m)}<button class:on={s.mode === m} onclick={() => setMode(m, n)}>{n}</button>{/each}
   </div>
@@ -117,7 +126,7 @@
       <div class="chain-top">
         <div>
           <div class="ip disp">{exit?.ip ?? '未核对'}</div>
-          <div class="geo">{#if exit}{exit.region} {exit.city} · {exit.isp}{#if exit.residential}<em class="tag">住宅 IP</em>{/if}{:else}经 {member}{/if}</div>
+          <div class="geo">{#if exit}{exit.region} {[exit.city, exit.isp].filter(Boolean).join(' · ')}{#if exit.residential}<em class="tag">住宅 IP</em>{/if}{:else}经 {member}{/if}</div>
         </div>
         <button class="btn sm" onclick={verify} disabled={checking}>{checking ? '核对中…' : '核对出口'}</button>
       </div>
@@ -136,6 +145,14 @@
         </ul>
         <p class="hint2"><Icon name="info" /><span>{chainGroup.name} 是 fallback 分组：自上而下用第一个可用的节点，前面的恢复后自动切回。</span></p>
       {/if}
+    </section>
+  {/if}
+
+  {#if s.proxies && keyLine.group && !s.proxies.groups.some(x => x.name === keyLine.group)}
+    <section class="card pad full">
+      <div class="lbl">{keyLine.name}</div>
+      <p class="hint2"><Icon name="warn" /><span>现在的订阅里没有分组「{keyLine.group}」，出口核对和提醒暂时不能用。到配置里重新选一个分组就好。</span></p>
+      <div class="actions"><button class="btn" onclick={editCurrentProfile}>重新选分组</button></div>
     </section>
   {/if}
 
@@ -181,8 +198,11 @@
     {/if}
   </section>
 
+  {#if conn.plugin && s.has('subs') && s.subs}<SubCard />{/if}
+
+  {#if s.providers.length || !s.has('subs')}
   <section class="card">
-    <div class="ghead"><div class="t"><b>订阅</b><small>{s.providers.length} 个 · 由内核按配置定时更新</small></div><button class="btn sm" onclick={updAll}>全部更新</button></div>
+    <div class="ghead"><div class="t"><b>{s.has('subs') ? '节点来源' : '订阅'}</b><small>{s.providers.length} 个 · 由内核按配置定时更新</small></div><button class="btn sm" onclick={updAll}>全部更新</button></div>
     <ul class="subs">
       {#each s.providers as p (p.name)}
         {@const sub = p.subscription}
@@ -201,6 +221,7 @@
       {/each}
     </ul>
   </section>
+  {/if}
 
   <section class="card full">
     <div class="ghead"><div class="t"><b>实时连接</b><small>{conns.length} 条 · 每 {settings.refresh} 秒刷新</small></div><button class="btn sm danger" onclick={closeAllConns}>全部断开</button></div>
@@ -273,7 +294,7 @@
       <Ring pct={memMB / 2.56} color="var(--sky)" text="{memMB}M" label="内存" size={15} />
       <Ring pct={Math.min(100, conns.length)} color="var(--amber)" text={String(conns.length)} label="连接" />
     </div>
-    <div class="actions"><button class="btn" onclick={closeAllConns}>断开全部连接</button><button class="btn" onclick={updAll}>更新订阅</button></div>
+    <div class="actions"><button class="btn" onclick={closeAllConns}>断开全部连接</button>{#if s.providers.length}<button class="btn" onclick={updAll}>更新订阅</button>{/if}</div>
     {#if serviceName()}<div class="actions" style="margin-top:8px"><button class="btn" class:danger={s.nikkiRunning} onclick={toggleNikki}>{s.nikkiRunning ? `停止 ${kind}` : `启动 ${kind}`}</button></div>{/if}
   </section>
   {/if}

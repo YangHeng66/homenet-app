@@ -30,7 +30,7 @@
     <div>
       <div class="lbl">{keyLine.name}{#if verified}<span class="verified">已核对</span>{/if}</div>
       <div class="ip">{exit?.ip ?? '未核对'}</div>
-      <div class="geo">{#if exit}<b>{exit.region}</b> {exit.city} · {exit.isp}{:else}经 {member}{/if}</div>
+      <div class="geo">{#if exit}<b>{exit.region}</b> {[exit.city, exit.isp].filter(Boolean).join(' · ')}{:else}经 {member}{/if}</div>
     </div>
     <svg class="globe" viewBox="0 0 112 112" aria-hidden="true">
       <defs><pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" fill="currentColor" /></pattern>

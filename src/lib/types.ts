@@ -45,6 +45,12 @@ export interface Endpoint {
   remoteUrl?: string;
 }
 
+/** 远程通道：自己的服务器上的 https 地址（路由器反向连上去），secret 是每个请求都要带的密钥 */
+export interface Gateway {
+  url: string;
+  secret?: string;
+}
+
 export interface TailscaleInfo {
   installed: boolean;
   running: boolean;
@@ -74,6 +80,8 @@ export interface Profile {
   mihomo?: Endpoint & { kind: MihomoKind };
   ufi?: Endpoint;
   keyLines: KeyLine[];
+  /** 远程通道，从路由器插件里取（在家时点一次“启用”） */
+  gateway?: Gateway;
   /** 用户确认过“填的是公网地址，明文 HTTP 密码会被看到” */
   allowPublic?: boolean;
 }
@@ -455,6 +463,8 @@ export type PluginFeature =
   | 'client-limit'
   | 'client-block'
   | 'my-rules'
+  | 'subs'
+  | 'gateway'
   | 'alerts'
   | 'tasks'
   | 'usage'
@@ -499,6 +509,38 @@ export interface PluginInfo {
   version: string;
   features: PluginFeature[];
   limits: Partial<Record<PluginLimitKey, string>>;
+}
+
+/** nikki 里的一份订阅。地址等于凭据，插件只给脱敏后的 */
+export interface SubItem {
+  id: string;
+  name: string;
+  maskedUrl: string;
+  active: boolean;
+  updatedAt: Millis;
+  /** nikki 记下的流量文字，比如 “12.3 GB”；订阅没返回时为空 */
+  used: string;
+  total: string;
+  expire: string;
+}
+
+export type SubStage = 'download' | 'check' | 'restart' | 'rollback' | 'done';
+
+export interface SubJob {
+  running: boolean;
+  stage: SubStage;
+  name?: string;
+  ok?: boolean;
+  err?: string;
+  /** 内容有变化、重启过代理内核 */
+  changed?: boolean;
+}
+
+export interface SubState {
+  list: SubItem[];
+  /** nikki 用的是本地配置文件时的文件名 */
+  file?: string;
+  job?: SubJob;
 }
 
 export interface MyRule {
@@ -624,6 +666,17 @@ export interface PluginConnector {
   /** 把规则集写进代理配置并重启代理内核：所有经代理的连接断开几秒 */
   applyRules(): Promise<void>;
 
+  subs(): Promise<SubState>;
+  /**
+   * 切换 / 换地址 / 新增 / 更新订阅。id 不填 = 新增；url 不填 = 用路由器上存的地址。
+   * 立即返回，进度看 subs() 的 job：下载、校验通过才重启代理内核，切完节点不通会自动退回。
+   */
+  useSub(p: { id?: string; name?: string; url?: string }): Promise<SubState>;
+  removeSub(id: string): Promise<SubState>;
+
+  /** 路由器上配好的远程通道；没配时 enabled 为 false */
+  gateway(): Promise<{ enabled: boolean; running: boolean; url: string; key: string }>;
+
   alerts(): Promise<AlertItem[]>;
   markAlertsRead(): Promise<void>;
   thresholds(): Promise<AlertThresholds>;
@@ -683,7 +736,7 @@ export interface Connectors {
   mihomo?: MihomoConnector;
   ufi?: UfiConnector;
   plugin?: PluginConnector;
-  /** 各模块最近一次走的是局域网地址还是 Tailscale 备用地址；没填备用地址的模块不出现 */
+  /** 各模块最近一次走的是局域网地址还是备用地址（远程通道 / Tailscale）；没填备用地址的模块不出现 */
   via?: () => Partial<Record<'router' | 'mihomo' | 'ufi', 'lan' | 'remote'>>;
 }
 

@@ -6,7 +6,7 @@
   import { editCurrentProfile } from '../../lib/profile-actions';
   import { toast, openSheet, openScreen } from '../../lib/ui.svelte';
   import { modulesText } from '../../lib/profile-actions';
-  import { readAllAlerts, setThreshold, setKeyLineAlert, toggleTask, removeTask, backupRouter, restoreBackup, downloadBackup, logout, setHold, setQuota, setAlertWebhook } from '../../lib/actions';
+  import { readAllAlerts, setThreshold, setKeyLineAlert, toggleTask, removeTask, backupRouter, restoreBackup, downloadBackup, logout, setHold, setQuota, setAlertWebhook, enableGateway, disableGateway, testGateway } from '../../lib/actions';
   import { usageView } from '../../lib/usage';
   import { describeAction } from '../../lib/sched';
   import { ago, gb, when } from '../../lib/format';
@@ -96,9 +96,10 @@
   const ROUTE_TEXT: Record<Route, string> = {
     home: '连着 Wi-Fi，走局域网',
     subnet: '经 Tailscale 子网路由连到家里',
-    alt: '局域网连不上，改用 Tailscale 备用地址',
+    alt: conn.profile.gateway ? '局域网连不上，经远程通道连到家里' : '局域网连不上，改用 Tailscale 备用地址',
     unknown: '浏览器里读不到手机的网络状态',
   };
+  const gw = conn.profile.gateway;
   const hasAlt = !!(conn.profile.router?.remoteUrl || conn.profile.mihomo?.remoteUrl || conn.profile.ufi?.remoteUrl);
   const tsSteps = $derived([
     { t: '路由器装 Tailscale', done: !!remote.router?.installed, d: 'LuCI → 系统 → 软件包 搜 tailscale 安装；或者 SSH 里执行 apk add tailscale（旧版 opkg install tailscale），再 /etc/init.d/tailscale enable 和 start。' },
@@ -113,7 +114,7 @@
     s.board && ['路由器', `${s.board.release} · ${s.board.model}`],
     s.mihomoVersion && [kind, `mihomo ${s.mihomoVersion}`],
     s.ufi && ['F50', `${s.ufi.firmware} · UFI-TOOLS ${s.ufi.ufiVersion}`],
-    ['HomeNet', `0.1.0 · ${conn.profile.demo ? '演示模式，数据都是假的' : '数据只在设备和这台手机之间传，不经过任何外部服务器'}`],
+    ['HomeNet', `0.2.0 · ${conn.profile.demo ? '演示模式，数据都是假的' : conn.profile.gateway ? '数据只在设备和这台手机之间传；在外面时经你自己的服务器转发' : '数据只在设备和这台手机之间传，不经过任何外部服务器'}`],
   ].filter(Boolean) as [string, string][]);
 </script>
 
@@ -225,8 +226,17 @@
   {/if}
 
   <section class="card pad">
-    <div class="lbl">远程访问 · Tailscale<span class="r"><em class="tag" class:me={route() === 'subnet' || route() === 'alt'}>{remote.checkedAt ? ROUTE_TAG[route()] : '检测中'}</em></span></div>
-    <p class="rdesc">在外面用手机流量时，也能控制家里的路由器、代理和 F50，不用开放任何端口。</p>
+    <div class="lbl">远程访问{gw || remote.offer ? '' : ' · Tailscale'}<span class="r"><em class="tag" class:me={route() === 'subnet' || route() === 'alt'}>{remote.checkedAt ? ROUTE_TAG[route()] : '检测中'}</em></span></div>
+    <p class="rdesc">在外面用手机流量时，也能控制家里的路由器、代理和 F50，不用在家里开放任何端口。</p>
+    {#if gw || remote.offer}
+      <ul class="tsrows">
+        <li><b>通道</b><span>{new URL((gw ?? remote.offer)!.url).host}{remote.offer ? (remote.offer.running ? ' · 路由器已连上' : ' · 路由器没连上服务器') : ''}</span></li>
+        <li><b>这台手机</b><span>{gw ? '已启用，局域网连不上时自动改用' : '还没启用'}</span></li>
+        <li><b>现在</b><span>{ROUTE_TEXT[route()]}</span></li>
+      </ul>
+      <p class="hint2"><Icon name="info" /><span>手机不用开 VPN，代理 App 照常用。{gw ? '密钥存在系统 Keystore 里；路由器密码照样要验证。' : '启用后会把通道地址和密钥从路由器存到这台手机。'}</span></p>
+      <div class="actions">{#if gw}<button class="btn" onclick={disableGateway}>关闭</button><button class="btn" onclick={testGateway}>测试通道</button>{:else}<button class="btn pri" onclick={enableGateway}>启用</button>{/if}</div>
+    {:else}
     {#if remote.checkedAt}
       <ul class="tsrows">
         {#if conn.router}<li><b>路由器</b><span>{remote.router ? (remote.router.ip ? `已登录 · ${remote.router.ip}` : remote.router.running ? '在运行，还没登录' : remote.router.installed ? '装了，没在运行' : '没装') : '读不到（路由器连不上）'}</span></li>{/if}
@@ -239,6 +249,7 @@
     {#if openStep >= 0}<p class="tsdetail"><b>{openStep + 1}. {tsSteps[openStep].t}</b>{tsSteps[openStep].d}</p>{/if}
     <p class="hint2"><Icon name="info" /><span>安卓同一时间只能开一个 VPN：在外面要用时先关手机上的代理 App，再开 Tailscale。{s.has('exit-check') ? '在外面时“出口核对”改由路由器经代理去核对（路由器插件）。' : '在外面时“出口核对”和对应的提醒会暂停（手机流量不经过家里的代理）；装了路由器插件可以由路由器来核对。'}</span></p>
     <div class="actions"><button class="btn" onclick={refreshRemote}>重新检测</button>{#if !conn.profile.demo}<button class="btn" onclick={editCurrentProfile}>填备用地址</button>{/if}</div>
+    {/if}
   </section>
 
   {#if conn.plugin && s.has('backup')}

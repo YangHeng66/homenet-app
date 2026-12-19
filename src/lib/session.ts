@@ -59,7 +59,7 @@ export function describeError(e: unknown, m: ModuleKey): ErrorView {
   const sp = /^[A-Za-z0-9]/.test(name) ? ' ' : '';
   if (!(e instanceof ConnectorError)) return { kind: 'unknown', title: `${name}出错`, hint: e instanceof Error ? e.message : String(e), action: 'retry' };
   switch (e.kind) {
-    case 'network': return { kind: e.kind, title: `连不上${name}`, hint: '确认手机连着家里的网络；在外面时先打开 Tailscale', action: 'retry' };
+    case 'network': return { kind: e.kind, title: `连不上${name}`, hint: e.message.startsWith('远程服务器') ? `${e.message}。可能是家里断电、断网，或者路由器正在重启` : '确认手机连着家里的网络；在外面要先在“更多 → 远程访问”里启用远程通道', action: 'retry' };
     case 'timeout': return { kind: e.kind, title: `${name}${sp}没有响应`, hint: '设备可能正在重启，或者地址、端口填错了', action: 'retry' };
     case 'auth': return { kind: e.kind, title: AUTH[m], hint: '到配置里重新填写；浏览器调试时密码只存在内存里，刷新后要重填', action: 'edit' };
     case 'blocked': return { kind: e.kind, title: `${name}地址被拦下`, hint: `${e.message}。公网地址是明文 HTTP，要在配置里确认风险后才放行`, action: 'edit' };

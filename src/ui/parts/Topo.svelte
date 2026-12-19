@@ -3,6 +3,7 @@
   import { store as s, conn, keyLineMember } from '../../lib/store.svelte';
   import { rateParts, duration, latClass } from '../../lib/format';
   import { pauseOffscreen } from '../attach';
+  import { resolveNode } from '../../lib/keyline';
 
   const down = $derived(rateParts((s.speedDown.at(-1) ?? 0) * 1024 * 1024));
   const up = $derived(rateParts((s.speedUp.at(-1) ?? 0) * 1024 * 1024));
@@ -18,8 +19,8 @@
   const radio = $derived(s.ufi ? `${s.ufi.signal.network.startsWith('5G') ? '5G' : '4G'} ${s.ufi.signal.bands[0] ?? ''}` : '');
   const kind = conn.profile.mihomo?.kind ?? 'mihomo';
   const delay = $derived.by(() => {
-    const m = keyLineMember(); const g = s.proxies?.groups.find(x => x.name === m);
-    return g ? s.proxies!.nodes[g.now]?.delay ?? null : null;
+    const n = s.proxies && resolveNode(s.proxies.groups, keyLineMember());
+    return n ? s.proxies!.nodes[n]?.delay ?? null : null;
   });
   // 没有 F50 时路由器左移，只画路由器 → 出口一段
   const rx = hasF50 ? 140 : 60;

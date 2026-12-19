@@ -29,7 +29,8 @@ export function memorySecrets(): SecretStore {
 }
 
 const KEY = 'homenet.profiles';
-const MODULES = ['router', 'mihomo', 'ufi'] as const;
+/** 有密码 / 密钥要单独存的几项 */
+const MODULES = ['router', 'mihomo', 'ufi', 'gateway'] as const;
 type Module = (typeof MODULES)[number];
 
 interface Saved {

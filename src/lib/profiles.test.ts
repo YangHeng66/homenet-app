@@ -117,4 +117,14 @@ describe('配置存储', () => {
   it('内存 secret 存储标记为不持久', () => {
     expect(memorySecrets().persistent).toBe(false);
   });
+
+  it('远程通道的密钥也只进 Keystore，关掉后删除', async () => {
+    const ps = createProfileStore(kv, secrets, DEMO);
+    const p: Profile = { ...home, gateway: { url: 'https://gw.example.com/hn', secret: 'gw-key' } };
+    await ps.save(p);
+    expect([...kv.data.values()].join()).not.toContain('gw-key');
+    expect(await ps.load('p1')).toEqual(p);
+    await ps.save(home);
+    expect(await secrets.get('homenet.secret.p1.gateway')).toBeNull();
+  });
 });

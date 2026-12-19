@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isHostname, isNote, normalizeUrl, parseDomains } from './validate';
+import { isHostname, isNote, normalizeUrl, parseDomains, subUrlError } from './validate';
 
 describe('isHostname', () => {
   it.each(['tv', 'Living-Room-TV', 'pc01', 'a'.repeat(63)])('%s 合法', v => expect(isHostname(v)).toBe(true));
@@ -31,4 +31,9 @@ describe('parseDomains', () => {
     expect(parseDomains('claude.ai, https://anthropic.com/x\nclaude.ai  openai.com,')).toEqual(['claude.ai', 'anthropic.com', 'openai.com']);
   });
   it('空输入返回空数组', () => expect(parseDomains('  ')).toEqual([]));
+});
+
+describe('subUrlError', () => {
+  it('正常地址', () => expect(subUrlError(' https://sub.example.com/abc/clash.yaml ')).toBe(''));
+  it.each(['vless://x', 'sub.example.com/a', 'https://a/b c', "https://a/'b", 'https://sub.example.com'])('%j 不行', v => expect(subUrlError(v)).not.toBe(''));
 });

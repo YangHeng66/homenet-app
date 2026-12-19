@@ -7,7 +7,7 @@
 import type { Endpoint, KeyLine, MihomoKind, Profile } from './types';
 import { addressScope } from './connectors/http';
 
-export type SharedProfile = Pick<Profile, 'name' | 'router' | 'mihomo' | 'ufi' | 'keyLines'>;
+export type SharedProfile = Pick<Profile, 'name' | 'router' | 'mihomo' | 'ufi' | 'gateway' | 'keyLines'>;
 export type DecodeResult =
   | { ok: true; encrypted: boolean; profile: SharedProfile }
   | { ok: false; reason: 'need-pass' | 'bad-pass' | 'invalid' };
@@ -48,6 +48,8 @@ function pick(p: Profile | SharedProfile, withSecrets: boolean): SharedProfile {
   if (p.router) out.router = ep(p.router);
   if (p.mihomo) out.mihomo = ep(p.mihomo);
   if (p.ufi) out.ufi = ep(p.ufi);
+  // 没有密钥的远程通道没有用，不带密码导出时整项不带
+  if (withSecrets && p.gateway?.secret) out.gateway = { url: p.gateway.url, secret: p.gateway.secret };
   return out;
 }
 
@@ -104,6 +106,11 @@ function validate(v: unknown): SharedProfile {
     out.mihomo = { ...m, kind: kind as MihomoKind };
   }
   if (u) out.ufi = u;
+  const g = endpoint(o.gateway);
+  if (g?.secret) {
+    if (!g.url.startsWith('https://')) throw new Error('bad gateway');
+    out.gateway = { url: g.url, secret: g.secret };
+  }
   if (!out.router && !out.mihomo && !out.ufi) throw new Error('empty');
   return out;
 }

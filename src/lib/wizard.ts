@@ -1,5 +1,5 @@
 /* 设置向导的表单状态和它与 Profile 之间的转换 */
-import type { KeyLine, MihomoKind, Profile } from './types';
+import type { Gateway, KeyLine, MihomoKind, Profile } from './types';
 import type { SharedProfile } from './share';
 import { addressScope } from './connectors/http';
 import { normalizeUrl, parseDomains } from './validate';
@@ -14,6 +14,8 @@ export interface WizardForm {
   /** 第一条之后的重点线路，向导不编辑，原样保留 */
   restKeyLines: KeyLine[];
   keyLineId?: string;
+  /** 远程通道，向导不编辑，原样保留 */
+  gateway?: Gateway;
   allowPublic: boolean;
 }
 
@@ -29,6 +31,7 @@ export function formFrom(p?: Profile | SharedProfile): WizardForm {
     keyLine: { on: !!k, group: k?.group ?? '', name: k?.name ?? '', expectIp: k?.expectIp ?? '', checkUrl: k?.checkUrl ?? '', domains: k?.domains.join(', ') ?? '' },
     restKeyLines: p?.keyLines.slice(1) ?? [],
     keyLineId: k?.id,
+    gateway: p?.gateway && { ...p.gateway },
     allowPublic: !!(p && 'allowPublic' in p && p.allowPublic),
   };
 }
@@ -90,6 +93,7 @@ export function buildProfile(f: WizardForm, id: string): Profile {
     p.keyLines.push(k);
   }
   p.keyLines.push(...f.restKeyLines);
+  if (f.gateway) p.gateway = { ...f.gateway };
   p.allowPublic = f.allowPublic;
   return p;
 }

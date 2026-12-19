@@ -7,11 +7,12 @@ import type {
   AlertItem, AlertThresholds, BackupItem, BandLock, ClientControl, ClientPolicy, ConnectionsSnapshot,
   ExitInfo, KeyLine, Latency, LogEntry, MihomoConnection, MihomoConnector, MockConnectors, MyRule,
   OpenWrtRpcConnector, PluginConnector, PluginFeature, PortSettings, Profile, ProxyGroup, ProxyMode, ProxyNode,
-  ProxyProvider, Rat, Rate, Rollback, RouterClient, Rule, ScheduledTask, Scene, Sms, UfiConnector,
+  ProxyProvider, Rat, Rate, Rollback, RouterClient, Rule, ScheduledTask, Scene, Sms, SubJob, SubState, UfiConnector,
   UfiDeviceToggles, UfiStatus, UfiWifi, UsageMonth, UsbMode, WifiRadio,
 } from '../types';
 import { ConnectorError } from '../errors';
 import { sceneImpact } from '../sched';
+import { PLUGIN_VERSION } from '../plugin-info';
 
 const KB = 1024, MB = KB * 1024, GB = MB * 1024;
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -407,10 +408,14 @@ export function createMockConnectors(): MockConnectors {
     async reboot() { await wait(600); },
   };
 
-  const FEATURES: PluginFeature[] = ['client-note', 'client-stats', 'history', 'wan-events', 'exit-check', 'client-policy', 'client-limit', 'client-block', 'my-rules', 'alerts', 'tasks', 'usage', 'backup', 'wan-watchdog', 'eee', 'router-led', 'ssh-lan-only', 'scenes', 'traffic-top', 'log'];
+  const FEATURES: PluginFeature[] = ['client-note', 'client-stats', 'history', 'wan-events', 'exit-check', 'client-policy', 'client-limit', 'client-block', 'my-rules', 'subs', 'alerts', 'tasks', 'usage', 'backup', 'wan-watchdog', 'eee', 'router-led', 'ssh-lan-only', 'scenes', 'traffic-top', 'log'];
+  const subs: SubState = { list: [
+    { id: 'main', name: '主力订阅', maskedUrl: 'https://sub.example.com/…yaml', active: true, updatedAt: now() - 9 * HOUR, used: '126.4 GB', total: '500 GB', expire: '2027-03-01 00:00:00' },
+    { id: 'backup', name: '备用', maskedUrl: 'https://backup.example.net/…yaml', active: false, updatedAt: now() - 3 * DAY, used: '', total: '', expire: '' },
+  ] };
   const plugin: PluginConnector = {
-    async info() { return { version: '0.1.0', features: [...FEATURES], limits: {} }; },
-    async version() { return '0.1.0'; },
+    async info() { return { version: PLUGIN_VERSION, features: [...FEATURES], limits: {} }; },
+    async version() { return PLUGIN_VERSION; },
     async features() { return [...FEATURES]; },
     async clientControls() { return clone(w.controls); },
     async setClientNote(mac, note) { await wait(); const c = w.controls.find(x => x.mac === mac); if (c) c.note = note?.trim() || undefined; },
@@ -433,6 +438,29 @@ export function createMockConnectors(): MockConnectors {
     async removeMyRule(domain) { await wait(); const i = w.myRules.findIndex(r => r.domain === domain); if (i >= 0) w.myRules.splice(i, 1); return { pending: false }; },
     async rulesState() { return { pending: false, proxyGroup: '节点选择' }; },
     async applyRules() { await wait(800); },
+    async subs() { return clone(subs); },
+    async useSub(p) {
+      await wait();
+      const bad = !!p.url && !/\.ya?ml/.test(p.url);
+      const prev = clone(subs.list);
+      let x = subs.list.find(i => i.id === p.id);
+      if (!x && !bad) { x = { id: `hn_${subs.list.length + 1}`, name: p.name ?? '', maskedUrl: '', active: false, updatedAt: 0, used: '', total: '', expire: '' }; subs.list.push(x); }
+      const name = p.name || x?.name || '';
+      const step = (ms: number, j: SubJob) => setTimeout(() => { subs.job = { name, ...j }; }, ms);
+      subs.job = { running: true, stage: 'download', name };
+      if (bad) { step(1500, { running: false, stage: 'done', ok: false, err: '不是 Clash / mihomo 格式的订阅（要 YAML，不能是 base64 节点链接）' }); subs.list = prev; return clone(subs); }
+      step(1500, { running: true, stage: 'check' });
+      step(3000, { running: true, stage: 'restart' });
+      setTimeout(() => {
+        for (const i of subs.list) i.active = i === x;
+        if (p.url) x!.maskedUrl = `${new URL(p.url).origin}/…yaml`;
+        x!.updatedAt = now();
+        subs.job = { running: false, stage: 'done', name, ok: true, changed: true };
+      }, 7000);
+      return clone(subs);
+    },
+    async removeSub(id) { await wait(); subs.list = subs.list.filter(x => x.id !== id); return clone(subs); },
+    async gateway() { return { enabled: false, running: false, url: '', key: '' }; },
     async alerts() { return clone(w.alerts); },
     async markAlertsRead() { await wait(); w.alerts.forEach(a => (a.unread = false)); },
     async thresholds() { return clone(w.thresholds); },

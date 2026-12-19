@@ -7,7 +7,7 @@ import { ConnectorError } from '../errors';
 import { parseExit } from './mihomo';
 import { cronNext, sceneImpact } from '../sched';
 import type {
-  AlertItem, AlertThresholds, BackupItem, ClientControl, ExitInfo, MyRule, PortSettings, Scene, ScheduledTask, ClientPolicy, LogEntry, PluginConnector, PluginFeature, PluginInfo, Rollback, SpeedHistory, UsageMonth,
+  AlertItem, AlertThresholds, BackupItem, ClientControl, ExitInfo, MyRule, PortSettings, Scene, ScheduledTask, SubJob, SubState, ClientPolicy, LogEntry, PluginConnector, PluginFeature, PluginInfo, Rollback, SpeedHistory, UsageMonth,
 } from '../types';
 
 export type Ubus = <T = any>(object: string, method: string, args?: Record<string, unknown>) => Promise<T>;
@@ -25,6 +25,10 @@ interface RawClient {
   rate: { down: number; up: number }; today: { down: number; up: number };
 }
 interface RawTxn { id: string; secs: number; deadline: number }
+interface RawSubs {
+  list: { id: string; name: string; url: string; active: boolean; updated: number; used: string; total: string; expire: string }[];
+  file: string; job: SubJob | null;
+}
 interface RawThresholds { temp: number; quota: number; wan: number; key_exit: boolean; webhook: string }
 const MiB = 1048576;
 
@@ -85,6 +89,15 @@ export function createPlugin(ubus: Ubus, opts: PluginOptions = {}): PluginConnec
     };
   }
 
+  function subState(d: RawSubs): SubState {
+    if (!Array.isArray(d?.list)) throw new ConnectorError('device', '插件 subs 的回复不成形');
+    return {
+      list: d.list.map(x => ({ id: x.id, name: x.name, maskedUrl: x.url, active: x.active, updatedAt: x.updated * 1000, used: x.used, total: x.total, expire: x.expire })),
+      ...(d.file ? { file: d.file } : {}),
+      ...(d.job ? { job: d.job } : {}),
+    };
+  }
+
   const info = async (): Promise<PluginInfo> => {
     const d = await call<PluginInfo & { lan?: unknown }>('info');
     return { version: d.version, features: d.features ?? [], limits: d.limits ?? {} };
@@ -142,6 +155,14 @@ export function createPlugin(ubus: Ubus, opts: PluginOptions = {}): PluginConnec
       return { pending: d.pending, ...(d.proxy_group ? { proxyGroup: d.proxy_group } : {}) };
     },
     async applyRules() { await call('rules_apply', { confirm: true }); },
+    async subs() { return subState(await call<RawSubs>('subs')); },
+    async useSub(p) {
+      const a: Record<string, unknown> = { confirm: true };
+      for (const k of ['id', 'name', 'url'] as const) if (p[k]?.trim()) a[k] = p[k]!.trim();
+      return subState(await call<RawSubs>('sub_use', a));
+    },
+    async removeSub(id) { return subState(await call<RawSubs>('sub_del', { id })); },
+    async gateway() { return call('gateway'); },
     async alerts(): Promise<AlertItem[]> {
       const d = await call<(Omit<AlertItem, 'time'> & { time: number })[]>('alerts');
       return (d ?? []).map(a => ({ id: a.id, time: a.time * 1000, level: a.level, title: a.title, detail: a.detail, unread: a.unread }));

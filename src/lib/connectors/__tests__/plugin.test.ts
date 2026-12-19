@@ -330,3 +330,23 @@ describe('场景和定时任务', () => {
     ]);
   });
 });
+
+describe('订阅和远程通道', () => {
+  const RAW = { list: [{ id: 'subscription', name: '家宽', url: 'https://s.example/…yaml', active: true, updated: 1797657595, used: '1 GB', total: '', expire: '' }], file: '', job: null };
+
+  it('subs：秒换成毫秒，空的 file / job 不带', async () => {
+    const p = createPlugin(fake({ subs: () => ok(RAW) }).ubus);
+    expect(await p.subs()).toEqual({ list: [{ id: 'subscription', name: '家宽', maskedUrl: 'https://s.example/…yaml', active: true, updatedAt: 1797657595000, used: '1 GB', total: '', expire: '' }] });
+  });
+
+  it('useSub：只带填了的参数，去掉首尾空白，带 confirm', async () => {
+    const f = fake({ sub_use: () => ok({ ...RAW, job: { running: true, stage: 'download' } }) });
+    const st = await createPlugin(f.ubus).useSub({ name: ' 新的 ', url: ' https://s.example/a ' });
+    expect(f.log[0]).toEqual(['homectl sub_use', { confirm: true, name: '新的', url: 'https://s.example/a' }]);
+    expect(st.job).toEqual({ running: true, stage: 'download' });
+  });
+
+  it('回复不成形时报设备错误', async () => {
+    await expect(createPlugin(fake({ subs: () => ok({}) }).ubus).subs()).rejects.toMatchObject({ kind: 'device' });
+  });
+});

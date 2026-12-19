@@ -90,4 +90,14 @@ describe('配置导入导出', () => {
     const r = await decodeProfile(enc({ name: 'x', demo: true, allowPublic: true, evil: 1, router: { url: 'http://10.0.0.1', extra: 2 }, keyLines: [] }));
     expect(r).toEqual({ ok: true, encrypted: false, profile: { name: 'x', router: { url: 'http://10.0.0.1' }, keyLines: [] } });
   });
+
+  it('远程通道只在加密导出时带上；不是 https 的不收', async () => {
+    const g = { ...p, gateway: { url: 'https://gw.example.com/hn', secret: 'gw-key' } };
+    const plain = await decodeProfile(await encodeProfile(g));
+    expect(plain.ok && plain.profile.gateway).toBeFalsy();
+    const enc = await decodeProfile(await encodeProfile(g, 'correct horse'), 'correct horse');
+    expect(enc.ok && enc.profile.gateway).toEqual(g.gateway);
+    const bad = await encodeProfile({ ...g, gateway: { url: 'http://gw.example.com/hn', secret: 'k' } }, 'correct horse');
+    expect(await decodeProfile(bad, 'correct horse')).toEqual({ ok: false, reason: 'invalid' });
+  });
 });

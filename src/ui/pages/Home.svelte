@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { store as s, conn, go, serviceName, moduleError, refreshSpeed, refreshRouter, refreshUfi, refreshConns, refreshWifi, refreshClients, refreshReach, loadF50 } from '../../lib/store.svelte';
+  import { store as s, conn, go, serviceName, moduleError, refreshSpeed, refreshRouter, refreshUfi, refreshConns, refreshWifi, refreshClients, refreshReach, refreshSubs, loadF50 } from '../../lib/store.svelte';
   import { poll } from '../../lib/poll';
   import { toast, openSheet } from '../../lib/ui.svelte';
   import { applyScene, toggleRouterWifi, toggleF50Wifi, toggleData, toggleNikki, speedTest, updateAllSubs, resetWan, rebootF50 } from '../../lib/actions';
@@ -25,6 +25,10 @@
     return poll(() => Promise.all([refreshSpeed(), refreshRouter(), refreshUfi(), refreshConns()]));
   });
 
+  // 插件能力探测完才知道有没有订阅功能
+  $effect(() => { if (s.has('subs') && !s.subs) refreshSubs().catch(() => {}); });
+  const subAt = $derived(s.subs?.list.find(x => x.active)?.updatedAt);
+
   let busy = $state<Record<string, boolean>>({});
   let editScenes = $state(false);
   let lastSpeed = $state('');
@@ -45,7 +49,7 @@
     if (s.ufi) t.push({ k: 'data', name: '移动数据', sub: s.ufi.dataOn ? s.ufi.pdp.replace('IPv4v6', 'IPv4+v6') : '已关闭', ic: 'cell', on: s.ufi.dataOn, run: toggleData });
     if (conn.mihomo && serviceName()) t.push({ k: 'nikki', name: serviceName()!, sub: s.nikkiRunning ? ({ rule: '规则模式', global: '全局模式', direct: '直连模式' })[s.mode] : '已停止', ic: 'shield', on: s.nikkiRunning, run: toggleNikki });
     if (conn.ufi) t.push({ k: 'speed', name: '测速', sub: speedNa ? '暂不支持' : lastSpeed || '带宽测试', ic: 'gauge', na: !!speedNa, run: () => (speedNa ? speedTest() : act('speed', async () => { await speedTest(); lastSpeed = '刚刚测过'; })) });
-    if (conn.mihomo) t.push({ k: 'sub', name: '更新订阅', sub: s.providers.length ? ago(Math.max(...s.providers.map(p => p.updatedAt))) : '—', ic: 'sync', run: () => act('sub', updateAllSubs) });
+    if (conn.mihomo) t.push({ k: 'sub', name: '更新订阅', sub: s.providers.length ? ago(Math.max(...s.providers.map(p => p.updatedAt))) : subAt ? ago(subAt) : '—', ic: 'sync', run: () => act('sub', updateAllSubs) });
     if (conn.router) t.push({ k: 'wan', name: '重置 WAN', sub: s.status?.wan.device ?? 'WAN', ic: 'plug', hz: true, run: resetWan });
     if (conn.ufi) t.push({ k: 'f50', name: '重启 F50', sub: '约 60 秒', ic: 'power', hz: true, run: rebootF50 });
     return t;

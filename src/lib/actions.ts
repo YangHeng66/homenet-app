@@ -8,14 +8,15 @@ import { ask, toast, closeSheet } from './ui.svelte';
 import { dockBusy, startTx } from './txn.svelte';
 import {
   store as s, conn, keyLine, settings, addLog, refreshProxies, refreshRouter, refreshWifi, refreshUfi,
-  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName, refreshMyRules,
+  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName, refreshMyRules, refreshSubs, refreshProxyPage, profiles, switchProfile, retryAll,
 } from './store.svelte';
 import { haptic } from './native';
 import { ConnectorError } from './errors';
 import { StaleError } from './session';
 import { isHostname, isNote } from './validate';
 import { saveFile } from './notify.svelte';
-import { isAway } from './remote.svelte';
+import { isAway, refreshRemote, remote } from './remote.svelte';
+import { createConnectors, createHttp, GATEWAY_HEADER } from './connectors';
 
 const BANDS: Record<UfiWifiBand, string> = { '2.4': '2.4G', '5': '5G' };
 const RAT_NAME: Record<Rat, string> = { auto: '自动', sa: '5G SA', nsa: '5G NSA', lte: '仅 4G' };
@@ -128,13 +129,24 @@ export async function toggleNikki() {
   const kind = serviceName();
   if (!r || !kind) return;
   if (s.nikkiRunning) {
-    const ok = await ask({ title: `停止 ${kind}`, what: `service ${kind} stop`, impact: [['x', '所有设备直连，出口变成本地 IP'], ['x', `${keyLine.name} 会断开`], ['w', '不会自动恢复']] });
+    const ok = await ask({ title: `停止 ${kind}`, what: `service ${kind} stop`, impact: [['x', '所有设备直连，出口变成本地 IP'], ['x', `${keyLine.name} 会断开`], ['w', '不会自动恢复，要用时再点一次启动；路由器重启后也会自己启动']] });
     if (!ok) return;
   }
+  const was = s.nikkiRunning;
+  toast(`正在${was ? '停止' : '启动'} ${kind}…`);
   try {
-    await r.serviceAction(kind, s.nikkiRunning ? 'stop' : 'start');
-    const was = s.nikkiRunning;
-    await refreshRouter();
+    // 启动脚本要等内核就绪，常常超过请求超时；超时不算失败，看实际状态
+    await r.serviceAction(kind, was ? 'stop' : 'start').catch(e => { if (!(e instanceof ConnectorError && e.kind === 'timeout')) throw e; });
+    for (let i = 0; i < 20; i++) {
+      await refreshRouter();
+      if (conn.router !== r || s.nikkiRunning !== was) break;
+      await new Promise(res => setTimeout(res, 2000));
+    }
+    if (conn.router !== r) return;
+    if (s.nikkiRunning === was) throw new ConnectorError('device', `${kind} 没有${was ? '停下来' : '启动成功'}，到路由器上看一下日志`);
+    if (was) { s.proxies = null; s.conns = null; }
+    // 内核起来、节点测完要几秒；停着的时候代理接口一直报错、正在退避，要清掉重连
+    else setTimeout(() => { retryAll().catch(() => {}); }, 4000);
     toast(`${kind} 已${was ? '停止' : '启动'}`);
     addLog('ok', `${kind} → ${was ? '停止' : '启动'}`, '手机');
   } catch (e) { fail(e); }
@@ -150,6 +162,12 @@ export async function speedTest() {
 
 export async function updateAllSubs() {
   if (!conn.mihomo) return;
+  // nikki 用整份订阅时没有 provider 可更新，改走插件
+  if (s.has('subs') && !s.providers.length) {
+    try { await refreshSubs(); } catch (e) { fail(e); return; }
+    const x = s.subs?.list.find(i => i.active);
+    if (x) { await useSub({ id: x.id }, `更新「${x.name}」`); return; }
+  }
   try {
     await Promise.all(s.providers.length ? s.providers.map(p => conn.mihomo!.updateProvider(p.name)) : (await conn.mihomo.getProviders()).map(p => conn.mihomo!.updateProvider(p.name)));
     s.providers = await conn.mihomo.getProviders();
@@ -269,7 +287,11 @@ export async function setMode(m: 'rule' | 'global' | 'direct', label: string) {
     });
     if (!ok) return;
   }
-  try { await conn.mihomo.setMode(m); s.mode = m; toast(`已切换到${label}模式`); addLog('ok', `代理模式 → ${label}`, '手机'); } catch (e) { fail(e); }
+  try {
+    // 内核的 GLOBAL 分组默认选 DIRECT：不先指过去，切全局会变成全部直连、出口变成本地 IP
+    if (m === 'global') await conn.mihomo.select('GLOBAL', mainGroup());
+    await conn.mihomo.setMode(m); s.mode = m; toast(`已切换到${label}模式`); addLog('ok', `代理模式 → ${label}`, '手机');
+  } catch (e) { fail(e); }
 }
 
 export async function selectNode(group: string, member: string) {
@@ -353,6 +375,100 @@ export async function applyMyRules() {
     addLog('ok', '我的规则写进代理配置', '重启代理内核');
     setTimeout(() => { refreshMyRules(); refreshProxies(); }, 5000);
   } catch (e) { fail(e); }
+}
+
+/* ───────── 订阅（nikki，需要路由器插件） ───────── */
+
+const SUB_WAIT = 200_000;
+let subPolling = false;
+
+/** 跟着后台任务的进度走。重启代理时连接会断一会儿，读不到就接着等 */
+async function followSubJob() {
+  const p = conn.plugin;
+  if (!p || subPolling) return;
+  subPolling = true;
+  const until = Date.now() + SUB_WAIT;
+  try {
+    while (conn.plugin === p && Date.now() < until) {
+      await new Promise(r => setTimeout(r, 2000));
+      if (conn.plugin !== p) return;
+      const st = await p.subs().catch(() => null);
+      if (!st) continue;
+      s.subs = st;
+      const j = st.job;
+      if (j?.running) continue;
+      if (j?.err) { haptic.warn(); toast(`没换成：${j.err}`); }
+      else toast(j?.changed ? `「${j.name}」已生效` : `「${j?.name ?? '订阅'}」内容没变，不用重启`);
+      await refreshProxyPage();
+      return;
+    }
+  } finally { subPolling = false; }
+}
+
+/** 打开代理页时，如果上次的任务还在跑就接着显示进度 */
+export function resumeSubJob() { if (s.subs?.job?.running) void followSubJob(); }
+
+export async function useSub(p: { id?: string; name?: string; url?: string }, what: string): Promise<boolean> {
+  if (!conn.plugin) return false;
+  const ok = await ask({
+    title: what, what: '下载 → 校验 → 重启代理 → 确认节点能用', icon: 'sync', hz: true,
+    impact: [['x', '内容有变化时重启代理内核，全家经代理的连接断十几秒'], ['r', '下载失败、格式不对、节点连不上，都会保持或退回原来的订阅'], ['i', '节点、分组和规则都以这份订阅为准']],
+  });
+  if (!ok) return false;
+  try {
+    s.subs = await conn.plugin.useSub(p);
+    void followSubJob();
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+export async function deleteSub(id: string, name: string) {
+  if (!conn.plugin) return;
+  const ok = await ask({ title: `删除订阅「${name}」`, what: '从路由器上删掉', hz: false, ok: '删除', icon: 'x', impact: [['w', '地址一起删掉，以后要用得重新填'], ['i', '正在用的订阅不受影响']] });
+  if (!ok) return;
+  try { s.subs = await conn.plugin.removeSub(id); toast(`已删除「${name}」`); addLog('ok', `删除订阅「${name}」`, '手机'); } catch (e) { fail(e); }
+}
+
+/* ───────── 远程通道 ───────── */
+
+/** 直接从服务器那头访问路由器，验证整条路通不通。list 不用登录 */
+async function probeGateway(g: { url: string; secret?: string }) {
+  if (!g.secret || !g.url.startsWith('https://')) throw new ConnectorError('device', '远程通道没有密钥，或者不是 https 地址');
+  await createHttp({ allowPublic: true })({
+    url: `${g.url.replace(/\/+$/, '')}/router/ubus`, method: 'POST', headers: { [GATEWAY_HEADER]: g.secret }, timeoutMs: 10_000,
+    body: { jsonrpc: '2.0', id: 1, method: 'list', params: ['session'] },
+  });
+}
+
+export async function testGateway() {
+  const g = conn.profile.gateway ?? remote.offer;
+  if (!g) return;
+  try { await probeGateway(g); toast('远程通道正常'); } catch (e) { fail(e); }
+}
+
+export async function enableGateway() {
+  const g = remote.offer;
+  if (!g || conn.profile.demo) return;
+  try {
+    await probeGateway(g);
+    await saveGateway({ url: g.url, secret: g.secret });
+    toast('已启用，在外面会自动改走远程通道');
+  } catch (e) { fail(e); }
+}
+
+export async function disableGateway() {
+  const ok = await ask({ title: '关闭远程访问', what: '只影响这台手机', hz: false, ok: '关闭', icon: 'x', impact: [['w', '在外面就控制不了家里了'], ['i', '回家后可以再启用']] });
+  if (!ok) return;
+  try { await saveGateway(undefined); toast('已关闭远程访问'); } catch (e) { fail(e); }
+}
+
+async function saveGateway(g: { url: string; secret?: string } | undefined) {
+  const id = conn.profile.id, page = s.page;
+  const p = await profiles.load(id);
+  if (g) p.gateway = g; else delete p.gateway;
+  await profiles.save(p);
+  await switchProfile(id);
+  s.page = page;
 }
 
 export async function stopKernel() { await toggleNikki(); }

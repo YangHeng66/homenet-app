@@ -45,10 +45,10 @@ describe('fence：切换配置后旧连接器的结果作废', () => {
 });
 
 describe('describeError', () => {
-  it('连不上：提示检查网络和 Tailscale，可重试', () => {
+  it('连不上：提示检查网络和远程访问，可重试', () => {
     const d = describeError(new ConnectorError('network', '连接失败：x'), 'router');
     expect(d).toMatchObject({ kind: 'network', title: '连不上路由器', action: 'retry' });
-    expect(d.hint).toMatch(/Tailscale/);
+    expect(d.hint).toMatch(/远程访问/);
   });
 
   it('超时', () => {

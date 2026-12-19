@@ -5,7 +5,7 @@
 import type {
   AlertItem, AlertThresholds, BackupItem, BandLock, ClientControl, Connectors, ConnectionsSnapshot,
   ExitInfo, KeyLine, LogEntry, MyRule, PluginFeature, PluginInfo, PluginLimitKey, PortSettings, Profile, ProxyMode, ProxyProvider,
-  ProxySnapshot, Rat, RouterBoard, RouterClient, RouterStatus, Rule, ScheduledTask, Scene, Sms,
+  ProxySnapshot, Rat, RouterBoard, RouterClient, RouterStatus, Rule, ScheduledTask, Scene, Sms, SubState,
   UfiDeviceToggles, UfiStatus, UfiWifi, UsageMonth, UsbMode, WifiRadio, MihomoConnection, LogStatus,
 } from './types';
 import { createMockConnectors, DEMO_PROFILE } from './mock';
@@ -16,6 +16,7 @@ import { Backoff, describeError, fence, StaleError, type ErrorView, type ModuleK
 import { beforeEachTick, setPollInterval } from './poll';
 import { setSystemBars } from './native';
 import { planReach } from './reach';
+import { autoKeyLine } from './keyline';
 import { applyControls, markSelf } from './clients';
 import { netInfo } from './notify.svelte';
 import { isConnectorError } from './errors';
@@ -133,6 +134,8 @@ class Store {
   myRules = $state.raw<MyRule[]>([]);
   /** 我的规则里有还没写进代理配置的目标分组（要重启一次代理内核） */
   rulesPending = $state(false);
+  /** nikki 的订阅列表和换订阅任务的进度；插件没有这项功能时为 null */
+  subs = $state.raw<SubState | null>(null);
   top = $state.raw<{ name: string; bytes: number; via: string }[]>([]);
 
   ufi = $state.raw<UfiStatus | null>(null);
@@ -175,7 +178,7 @@ class Store {
   reset() {
     this.health = {}; this.features = []; this.pluginState = 'none'; this.pluginInfo = null;
     this.board = null; this.status = null; this.clients = []; this.controls = {}; this.radios = []; this.nikkiRunning = true;
-    this.mihomoVersion = ''; this.mode = 'rule'; this.proxies = null; this.exits = {}; this.conns = null; this.providers = []; this.rules = []; this.myRules = []; this.top = [];
+    this.mihomoVersion = ''; this.mode = 'rule'; this.proxies = null; this.exits = {}; this.conns = null; this.providers = []; this.rules = []; this.myRules = []; this.top = []; this.subs = null;
     this.ufi = null; this.ufiWifi = null; this.bands = null; this.usb = 'rndis'; this.rat = 'auto'; this.toggles = null; this.sms = [];
     this.alerts = []; this.thresholds = null; this.tasks = []; this.usage = null; this.wanEvents = []; this.ports = null; this.backups = []; this.scenes = []; this.activeScene = ''; this.log = [];
     this.speedDown = []; this.speedUp = []; this.rsrpHist = []; this.sinrHist = [];
@@ -359,7 +362,10 @@ export async function refreshProxies() {
   const m = conn.mihomo;
   if (!m) return;
   const p = await track('mihomo', () => m.getProxies());
-  if (p) s.proxies = p;
+  if (!p) return;
+  // 没设重点线路就跟着订阅走：换了订阅、分组名变了也能对上。先换 keyLine 再换快照，界面随快照重算时读到的就是新的
+  if (!conn.profile.keyLines.length) keyLine = autoKeyLine(p.groups) ?? NO_KEY_LINE;
+  s.proxies = p;
 }
 
 export async function refreshConns() {
@@ -379,6 +385,7 @@ export async function refreshProxyPage() {
     track('mihomo', () => m.getRules()).then(r => { if (r) s.rules = r; }),
   ];
   if (conn.plugin && s.has('my-rules')) tasks.push(refreshMyRules());
+  if (conn.plugin && s.has('subs')) tasks.push(refreshSubs());
   if (conn.plugin && s.has('traffic-top')) tasks.push(refreshTop('domain'));
   if (!s.clients.length) tasks.push(refreshClients());
   await Promise.allSettled(tasks);
@@ -390,6 +397,10 @@ export async function refreshMyRules() {
   const [r, st] = await Promise.all([p.myRules(), p.rulesState().catch(() => ({ pending: false }))]);
   s.myRules = r;
   s.rulesPending = st.pending;
+}
+
+export async function refreshSubs() {
+  if (conn.plugin && s.has('subs')) s.subs = await conn.plugin.subs();
 }
 
 export async function refreshTop(by: 'domain' | 'device') {
@@ -508,7 +519,9 @@ export async function refreshReach() {
 export async function checkKeyLine(viaRouter = false): Promise<ExitInfo | null> {
   if (!conn.mihomo || !keyLine?.checkUrl) return null;
   const member = keyLineMember();
-  const useRouter = viaRouter && !!conn.plugin && s.has('exit-check');
+  // 默认的 AI 线路一律让路由器核对：手机自己开着代理 App 时，直接请求得到的是手机代理的出口
+  const auto = keyLine.id === 'auto';
+  const useRouter = (viaRouter || auto) && !!conn.plugin && s.has('exit-check');
   if (viaRouter && !useRouter) return null;
   const info = useRouter ? await conn.plugin!.checkExit(keyLine.checkUrl) : await conn.mihomo.checkExit(keyLine.group, keyLine.checkUrl);
   if (member) s.exits = { ...s.exits, [member]: info };

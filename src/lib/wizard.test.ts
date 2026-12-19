@@ -116,4 +116,10 @@ describe('Tailscale 备用地址', () => {
   it('不填就没有', () => {
     expect(buildProfile(formFrom(base), 'p1').router!.remoteUrl).toBeUndefined();
   });
+
+  it('改配置时远程通道原样保留', () => {
+    const g = { url: 'https://gw.example.com/hn', secret: 'k' };
+    const f = formFrom({ id: 'p', name: 'n', demo: false, keyLines: [], router: { url: 'http://192.168.1.1' }, gateway: g });
+    expect(buildProfile(f, 'p').gateway).toEqual(g);
+  });
 });

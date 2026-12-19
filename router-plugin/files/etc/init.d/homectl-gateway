@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# 远程通道：路由器主动连到自己的服务器，把 rpcd、代理接口、F50 后台反向映射到服务器的 127.0.0.1 上。
+# 服务器那边怎么配见 README「远程访问」。没配 homectl.gateway 时什么都不做。
+START=99
+STOP=10
+USE_PROCD=1
+DIR=/etc/homectl-gateway
+
+g() { uci -q get "homectl.gateway.$1"; }
+
+start_service() {
+	[ "$(g enabled)" = 1 ] || return 0
+	local host port user base ufi mihomo
+	host=$(g ssh_host); user=$(g ssh_user); port=$(g ssh_port); base=$(g base_port); ufi=$(g ufi)
+	: "${port:=22}" "${base:=18180}"
+	[ -n "$host" ] && [ -n "$user" ] && [ -f "$DIR/key" ] || { logger -t homectl "远程通道没启动：缺 ssh_host / ssh_user / $DIR/key"; return 0; }
+	mihomo=$(uci -q get nikki.mixin.api_listen | sed 's/.*://')
+	# 以 nobody 运行：nikki 默认让 nobody 绕过代理，重启代理时通道不断
+	chown -R nobody:nogroup "$DIR"
+	procd_open_instance
+	procd_set_param command /usr/bin/dbclient -N -T -K 20 -i "$DIR/key" -o ExitOnForwardFailure=yes \
+		-R "127.0.0.1:$base:127.0.0.1:80" -R "127.0.0.1:$((base + 1)):127.0.0.1:${mihomo:-9090}"
+	[ -n "$ufi" ] && procd_append_param command -R "127.0.0.1:$((base + 2)):$ufi"
+	procd_append_param command "$user@$host/$port"
+	# 服务器的主机指纹固定在 $DIR/.ssh/known_hosts，对不上就拒绝连接
+	procd_set_param env HOME="$DIR"
+	procd_set_param user nobody
+	procd_set_param respawn 60 10 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() { procd_add_reload_trigger homectl; }

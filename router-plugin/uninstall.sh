@@ -8,6 +8,10 @@ if [ -x /etc/init.d/homectl ]; then
 	/etc/init.d/homectl stop
 	/etc/init.d/homectl disable
 fi
+if [ -x /etc/init.d/homectl-gateway ]; then
+	/etc/init.d/homectl-gateway stop
+	/etc/init.d/homectl-gateway disable
+fi
 # 万一 init 脚本已经不在了，也把表和 cron 行清掉
 nft delete table inet homectl 2>/dev/null
 if crontab -l 2>/dev/null | grep -q '#homectl'; then
@@ -34,7 +38,7 @@ rm -f /usr/libexec/homectl/uninstall.sh
 rmdir /usr/libexec/homectl /usr/share/ucode/homectl 2>/dev/null
 rm -rf /tmp/homectl
 if [ "$1" = --purge ]; then
-	rm -rf /etc/homectl /etc/config/homectl
+	rm -rf /etc/homectl /etc/homectl-gateway /etc/config/homectl
 	say "设置和数据已删除"
 else
 	rm -f /etc/homectl/files.list /etc/homectl/version

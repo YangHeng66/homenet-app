@@ -479,8 +479,19 @@ function mixed_proxy() {
 	return p && match(p, /^[0-9]{1,5}$/) ? '127.0.0.1:' + p : null;
 }
 
+// nikki 的代理端口可能要账号密码（本机请求也要）。写进 0600 的 curl 配置文件，不出现在进程参数里
+function proxy_auth_file() {
+	let c = cursor(), a = null, f = P.run + '/proxy.curl';
+	if (c.get('nikki', 'mixin', 'authentication') == '1')
+		c.foreach('nikki', 'authentication', s => { if (!a && s.enabled == '1' && s.username) a = s.username + ':' + (s.password ?? ''); });
+	let h = fs.open(f, 'w', 0600);
+	h.write(a ? 'proxy-user = "' + replace(replace(a, '\\', '\\\\'), '"', '\\"') + '"\n' : '');
+	h.close();
+	return f;
+}
+
 function exit_cmd(url, out) {
-	return join(' ', map(['curl', '-s', '-g', '-m', '8', '-o', out + '.body', '-w', '%{http_code}', '-x', 'http://' + mixed_proxy(), url], core.q)) +
+	return join(' ', map(['curl', '-K', proxy_auth_file(), '-s', '-g', '-m', '8', '-o', out + '.body', '-w', '%{http_code}', '-x', 'http://' + mixed_proxy(), url], core.q)) +
 		' > ' + core.q(out + '.code') + ' 2>/dev/null';
 }
 
@@ -512,8 +523,16 @@ function exit_cfg() {
 	return { url: c.get('homectl', 'exit', 'url') ?? '', expect: c.get('homectl', 'exit', 'expect') ?? '' };
 }
 
+/* ---------- 远程通道 ---------- */
+
+function gateway() {
+	let c = cursor(), on = c.get('homectl', 'gateway', 'enabled') == '1';
+	let url = c.get('homectl', 'gateway', 'url') ?? '', key = c.get('homectl', 'gateway', 'key') ?? '';
+	return { enabled: on && !!url && !!key, url, key, running: on && run(['pgrep', '-f', 'dbclient.*/etc/homectl-gateway/key']).code == 0 };
+}
+
 return {
-	backup_dir, backups_list, backup_create, backup_read, watchdog_conflict, wan_status, wan_phys, leds, led_apply, eee_apply,
+	gateway, backup_dir, backups_list, backup_create, backup_read, watchdog_conflict, wan_status, wan_phys, leds, led_apply, eee_apply,
 	dropbear_sections, ssh_lan_only, ssh_set_lan_only, ports, mixed_proxy, exit_start, exit_result, exit_now, exit_cfg,
 	wan_iface, wan_dev, net_bytes, wan_events, wan_events_save, usage_days, usage_save_day, usage_cfg, set_opts, wan_state,
 	thresholds, alerts_list, alerts_save, alert_raise,

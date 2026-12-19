@@ -1,7 +1,7 @@
 // homectl 纯函数：参数校验、nft 规则生成、计数换算、日志裁剪。不碰文件、网络和进程，单测直接测这里。
 'use strict';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function q(s) { return "'" + replace('' + s, "'", "'\\''") + "'"; }
 
@@ -555,11 +555,25 @@ function parse_step(s) {
 	return null;
 }
 
+/* ---------- 订阅 ---------- */
+
+function sub_id_ok(s) { return type(s) == 'string' && match(s, /^[A-Za-z0-9_]{1,32}$/) != null; }
+
+function sub_url_ok(s) {
+	return type(s) == 'string' && length(s) <= 600 && match(s, /^https?:\/\/[][A-Za-z0-9.:_-]+\/[^ "'`\\]*$/) != null && !has_ctrl(s);
+}
+
+// 订阅地址等于凭据：给 App 看、写日志时只留主机名和最后 4 位
+function mask_url(u) {
+	let m = match(u ?? '', /^(https?:\/\/)([^\/@]*@)?([^\/]+)(.*)$/);
+	return m ? m[1] + m[3] + '/…' + (length(m[4]) > 12 ? substr(m[4], -4) : '') : '…';
+}
+
 function scene_step_ok(s) { return type(s) == 'string' && length(s) <= 300 && !has_ctrl(s) && parse_step(s) != null; }
 
 return {
 	norm_domain, target_ok, fnv32, provider_id, SRC_PROXY, rules_plan, nikki_sig,
-	cron_ok, task_id_ok, task_action_ok, parse_step, scene_step_ok,
+	cron_ok, task_id_ok, task_action_ok, parse_step, scene_step_ok, sub_id_ok, sub_url_ok, mask_url,
 	VERSION, POLICIES, LOG_MAX, LOG_STATUS, HIST_MAX, ALERT_MAX,
 	usage_add, days_in, month_daily, cycle_start, cycle_used, hist_push, hist_view, events_prune,
 	alerts_eval, alert_push, webhook_ok,

@@ -1,0 +1,12 @@
+#!/usr/bin/ucode
+// 换订阅的后台任务，由 rpcd 插件启动；参数在 /tmp/homectl/sub-job.json（含订阅地址，0600，读完就删）。
+'use strict';
+
+let fs = require('fs');
+let sys = require('homectl.sys');
+let sub = require('homectl.sub');
+
+let req = sys.read_json(sub.JOB);
+fs.unlink(sub.JOB);
+if (!req) exit(1);
+exit(sub.job(req) ? 1 : 0);

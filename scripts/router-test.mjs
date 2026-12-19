@@ -1,6 +1,6 @@
 // 在本机 Docker 的 OpenWrt 25.12 容器里测试路由器插件，不碰真实路由器。要先启动 Docker Desktop。
 //   npm run test:router          单测 + 集成（装插件、经 ubus 调方法、卸载）
-//   npm run test:router unit     只跑 ucode 单测
+//   npm run test:router unit     只跑其中一部分：unit / integration / subs（默认三部分并行）
 //   npm run test:router e2e      容器里起 uhttpd + rpcd + 插件，用 App 的真实连接器（vitest）从本机去连
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,19 @@ function docker(args, opts = {}) {
   return r.status ?? 1;
 }
 
-if (mode !== 'e2e') process.exit(docker(['run', ...base, IMAGE, 'sh', '/src/router-plugin/test/run.sh', ...process.argv.slice(2)]));
+if (mode !== 'e2e') {
+  const parts = mode ? [mode] : ['unit', 'integration', 'subs'];
+  const codes = await Promise.all(parts.map(p => new Promise(res => {
+    const t0 = Date.now();
+    const c = spawn('docker', ['run', ...base, IMAGE, 'sh', '/src/router-plugin/test/run.sh', p], { env });
+    let buf = '';
+    c.stdout.on('data', d => (buf += d));
+    c.stderr.on('data', d => (buf += d));
+    c.on('error', e => { buf += `启动 docker 失败：${e.message}`; });
+    c.on('close', code => { console.log(`── ${p}（${Math.round((Date.now() - t0) / 1000)} 秒）\n${buf.trimEnd()}`); res(code ?? 1); });
+  })));
+  process.exit(codes.some(Boolean) ? 1 : 0);
+}
 
 const name = `homenet-e2e-${process.pid}`;
 const port = 18000 + (process.pid % 1000);

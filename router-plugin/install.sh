@@ -37,10 +37,11 @@ say "安装 $VER 的文件"
 done
 cp uninstall.sh /usr/libexec/homectl/uninstall.sh
 echo /usr/libexec/homectl/uninstall.sh >> /etc/homectl/files.list
-chmod 755 /etc/init.d/homectl /usr/libexec/homectl/*
+chmod 755 /etc/init.d/homectl /etc/init.d/homectl-gateway /usr/libexec/homectl/*
 echo "$VER" > /etc/homectl/version
 
 /etc/init.d/homectl enable
+/etc/init.d/homectl-gateway enable
 /etc/init.d/homectl start || die "启动失败，日志：logread -e homectl"
 # 让 rpcd 读入新插件和 ACL：SIGHUP 让 rpcd 带着会话重新启动，已登录的 LuCI / App 不会被踢掉
 rpcd_reload() {

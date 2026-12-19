@@ -1,0 +1,21 @@
+# HomeNet App 的远程入口，放到 /etc/caddy/homenet.caddy（root:caddy 640），在你的 https 站点里 import homenet.caddy
+# <KEY> 换成 openssl rand -hex 32 的结果，和路由器 homectl.gateway.key 一致。没带对密钥一律 404
+handle /hn/* {
+	log_skip
+	route {
+		@nokey not header X-HomeNet-Key "<KEY>"
+		respond @nokey 404
+		request_header -X-HomeNet-Key
+		handle /hn/router/ubus {
+			rewrite * /ubus
+			reverse_proxy 127.0.0.1:18180
+		}
+		handle_path /hn/mihomo/* {
+			reverse_proxy 127.0.0.1:18181
+		}
+		handle_path /hn/ufi/* {
+			reverse_proxy 127.0.0.1:18182
+		}
+		respond 404
+	}
+}

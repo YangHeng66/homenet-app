@@ -220,6 +220,9 @@ function cron_sync() {
 }
 
 function sub_update() {
+	// nikki 用的是整份订阅：没有 provider 可刷新，走下载、校验、变了才重启那一套。sub 依赖本模块，只能在这里再加载
+	let sub = require('homectl.sub');
+	if (nikki_ok() && sub.active_id(sys.cursor())) return sub.job(null);
 	let r = mh('GET', '/providers/proxies');
 	if (!mh_ok(r)) return '读订阅列表失败（' + (r.err ?? 'HTTP ' + r.code) + '）';
 	let j = null;
@@ -247,6 +250,6 @@ function task_run(id) {
 }
 
 return {
-	urlenc, mh_conf, mh, rules_list, rules_save, rules_remove, proxy_group, plan, rules_status, rules_refresh, rules_apply_nikki, nikki_ok,
+	urlenc, mh_conf, mh, mh_ok, rules_list, rules_save, rules_remove, proxy_group, plan, rules_status, rules_refresh, rules_apply_nikki, nikki_ok,
 	radios, wifi_set, run_step, scenes_list, scene_run, tasks_list, cron_sync, task_run, sub_update,
 };

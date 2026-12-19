@@ -7,6 +7,7 @@ let fs = require('fs');
 let core = require('homectl.core');
 let sys = require('homectl.sys');
 let act = require('homectl.act');
+let sub = require('homectl.sub');
 
 function ok(data) { return { ok: true, data }; }
 function fail(code, err) { return { ok: false, code, err }; }
@@ -14,7 +15,7 @@ function bad(what) { return fail('bad_arg', '参数不对：' + what); }
 
 function filter_args(a) {
 	let o = {};
-	for (let k, v in a) if (k != 'ubus_rpc_session') o[k] = v;
+	for (let k, v in a) if (k != 'ubus_rpc_session') o[k] = k == 'url' ? core.mask_url(v) : v;
 	return o;
 }
 
@@ -41,7 +42,7 @@ function M(def) {
 function detect() {
 	let feats = ['client-note', 'client-block', 'client-limit', 'client-stats', 'client-policy', 'log',
 		'usage', 'history', 'wan-events', 'alerts', 'backup', 'wan-watchdog', 'eee', 'router-led', 'ssh-lan-only', 'exit-check',
-		'my-rules', 'scenes', 'tasks'];
+		'my-rules', 'scenes', 'tasks', 'subs', 'gateway'];
 	let limits = {};
 	let l = sys.lan();
 	if (!l) {
@@ -55,6 +56,10 @@ function detect() {
 		limits['client-policy'] = '“直连”要靠 nikki 的“绕过 DSCP”（nikki.proxy.bypass_dscp）；没装 nikki 或没设这一项时不能用';
 	if (!act.nikki_ok()) limits['my-rules'] = limits['policy-proxy'] = '“我的规则”和“全部代理”目前只支持 nikki（写成 nikki 的规则集）';
 	else if (!sys.has_cmd('curl')) limits['my-rules'] = limits['policy-proxy'] = '需要 curl（apk add curl），改规则后要靠它让代理内核重读规则集';
+	if (!act.nikki_ok()) limits['subs'] = '订阅管理目前只支持 nikki';
+	else if (!sys.has_cmd('curl') || !sys.has_cmd('yq')) limits['subs'] = '需要 curl 和 yq';
+	else if (!act.mh_conf()) limits['subs'] = '读不到 nikki 的控制接口（mixin.api_listen），换完订阅没法确认能不能用';
+	if (!sys.gateway().enabled) limits['gateway'] = '路由器上没配远程通道（插件 README「远程访问」）';
 	if (!sys.wan_dev())
 		limits['usage'] = limits['history'] = '找不到 WAN 网卡（network.' + sys.wan_iface() + '），可以在 /etc/config/homectl 里设 wan_iface';
 	limits['alert-temp'] = '路由器还读不了 F50 的温度，F50 温度提醒请用“提醒”卡片（这台手机自己检查）';
@@ -438,6 +443,39 @@ const methods = {
 			return ok(act.rules_status());
 		},
 	}),
+
+	subs: M({ call: () => act.nikki_ok() ? ok(sub.view()) : fail('unsupported', '订阅管理目前只支持 nikki') }),
+
+	// 切到某个订阅 / 换地址 / 新增并切过去 / 更新：立即返回，App 轮询 subs 的 job。内容有变化时会重启 nikki
+	sub_use: M({
+		write: true,
+		args: { id: 'x', name: 'x', url: 'x', confirm: true },
+		call: function(a) {
+			let d = detect();
+			if (d.limits['subs']) return fail('unsupported', d.limits['subs']);
+			let id = a.id ?? '', url = a.url ?? '', name = a.name ?? '';
+			if (id != '' && (!core.sub_id_ok(id) || sys.cursor().get('nikki', id) != 'subscription')) return bad('id');
+			if (url == '' && id == '') return bad('url');
+			if (url != '' && !core.sub_url_ok(url)) return bad('url（http / https 的订阅地址）');
+			if (name != '' && !core.note_ok(name)) return bad('name（1–24 个字）');
+			if (a.confirm !== true) return fail('need_confirm', '会重启代理内核，所有经代理的连接会断开十几秒，要 confirm:true');
+			let err = sub.start({ id, name, url });
+			return err ? fail('failed', err) : ok(sub.view());
+		},
+	}),
+
+	sub_del: M({
+		write: true,
+		args: { id: 'x' },
+		call: function(a) {
+			if (!core.sub_id_ok(a.id)) return bad('id');
+			let err = sub.remove(a.id);
+			return err ? fail('failed', err) : ok(sub.view());
+		},
+	}),
+
+	// 远程通道的地址和密钥：App 在家里拿一次，存进手机的 Keystore。ACL 里归到写权限，只读账号拿不到
+	gateway: M({ call: () => ok(sys.gateway()) }),
 
 	scenes: M({ call: () => ok({ list: act.scenes_list(), active: sys.main_opt('active_scene', '') }) }),
 

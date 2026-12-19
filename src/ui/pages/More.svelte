@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { store as s, conn, keyLine, settings, saveSettings, loadMore, type Theme, type NotifyMode } from '../../lib/store.svelte';
+  import { store as s, conn, keyLine, settings, saveSettings, loadMore, showIp, type Theme, type NotifyMode } from '../../lib/store.svelte';
   import { watchState, setNotifyMode, changeWatch, checkNowAction } from '../../lib/watch-run.svelte';
   import { remote, refreshRemote, route, lanSubnet, type Route } from '../../lib/remote.svelte';
   import { editCurrentProfile } from '../../lib/profile-actions';
@@ -89,6 +89,7 @@
   function setTheme(t: Theme) { settings.theme = t; saveSettings(); }
   function setRefresh(v: string) { settings.refresh = +v; saveSettings(); toast(`改为每 ${v} 秒刷新`); }
   function holdPick(v: string) { setHold(+v); saveSettings(); }
+  function setHideIp(v: boolean) { settings.hideIp = v; saveSettings(); toast(v ? '出口 IP 后两位已隐藏' : '出口 IP 完整显示'); }
   function setSaver(v: boolean) { settings.saver = v; saveSettings(); toast(v ? '省电模式已开启：关掉毛玻璃和装饰动画' : '省电模式已关闭'); }
 
   /* ── 远程访问 ── */
@@ -164,7 +165,7 @@
         <div class="swrow"><b>F50 温度超过</b><span class="stepper"><button aria-label="降低" onclick={() => stepTemp(-1)}>−</button><output>{w.temp ?? 60}°</output><button aria-label="升高" onclick={() => stepTemp(1)}>+</button></span><small>{s.ufi ? `现在 ${s.ufi.temps.board}°，` : ''}降到门限以下 3° 才算恢复</small></div>
       {/if}
       {#if canExit}
-        <div class="swrow"><b>{keyLine.name} 出口不对</b><Switch on={w.exit} onchange={v => changeWatch({ exit: v })} label="出口不对提醒" /><small>出口不是 {keyLine.expectIp} 时提醒；手机不在家里网络时核对不准</small></div>
+        <div class="swrow"><b>{keyLine.name} 出口不对</b><Switch on={w.exit} onchange={v => changeWatch({ exit: v })} label="出口不对提醒" /><small>出口不是 {showIp(keyLine.expectIp!)} 时提醒；手机不在家里网络时核对不准</small></div>
       {/if}
       <div class="lbl" style="margin-top:14px">提醒方式</div>
       <Chan style="margin-top:8px" options={[['app', 'App 内'], ['sys', '系统通知'], ['bg', '后台检查']]} value={w.mode} onpick={k => setNotifyMode(k as NotifyMode)} />
@@ -193,7 +194,7 @@
           <div class="swrow"><b>{name}</b><span class="stepper"><button aria-label="减少" onclick={() => setThreshold(kk, -1)}>−</button><output>{t[kk]}{unit}</output><button aria-label="增加" onclick={() => setThreshold(kk, 1)}>+</button></span><small>{sub}</small></div>
         {/each}
         {#if !s.limit('alert-exit')}
-          <div class="swrow"><b>{keyLine.name} 出口变化</b><Switch on={t.keyLineExit} onchange={setKeyLineAlert} label="出口变化提醒" /><small>{keyLine.expectIp ? `不是 ${keyLine.expectIp} 时马上提醒` : '出口 IP 变了就提醒'}</small></div>
+          <div class="swrow"><b>{keyLine.name} 出口变化</b><Switch on={t.keyLineExit} onchange={setKeyLineAlert} label="出口变化提醒" /><small>{keyLine.expectIp ? `不是 ${showIp(keyLine.expectIp)} 时马上提醒` : '出口 IP 变了就提醒'}</small></div>
         {/if}
         {#if t.webhook != null}
           <div class="lbl" style="margin-top:12px">推送到手机<span class="r mono dim">{t.webhook ? '已设置' : '没设置'}</span></div>
@@ -286,6 +287,7 @@
       <div class="lbl" style="margin-top:12px">刷新间隔</div>
       <Chan style="margin:6px 0 2px" options={[['2', '2 秒'], ['5', '5 秒'], ['10', '10 秒']]} value={String(settings.refresh)} onpick={setRefresh} />
       <div class="swrow" style="margin-top:6px"><b>省电模式</b><Switch on={settings.saver} onchange={setSaver} label="省电模式" /><small>关掉毛玻璃和装饰动画</small></div>
+      <div class="swrow"><b>隐藏出口 IP</b><Switch on={settings.hideIp} onchange={setHideIp} label="隐藏出口 IP" /><small>首页和代理页只显示前两位，比如 203.0.x.x，截图时用</small></div>
     </div>
     <div class="list" style="border-top:1px solid var(--line)">
       <div class="li"><span class="ic"><Icon name="home" /></span><b>当前配置</b><small>{conn.profile.name} · {modulesText(conn.profile)}</small><button class="btn sm" onclick={() => openScreen({ kind: 'profiles' })}>切换</button></div>

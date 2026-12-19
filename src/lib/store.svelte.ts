@@ -17,6 +17,7 @@ import { beforeEachTick, setPollInterval } from './poll';
 import { setSystemBars } from './native';
 import { planReach } from './reach';
 import { autoKeyLine } from './keyline';
+import { maskIp } from './format';
 import { applyControls, markSelf } from './clients';
 import { netInfo } from './notify.svelte';
 import { isConnectorError } from './errors';
@@ -46,11 +47,13 @@ interface Settings {
   holdMs: number;
   refresh: number;
   saver: boolean;
+  /** 界面上的出口 IP 只显示前两位，截图、给别人看时用 */
+  hideIp: boolean;
   watch: WatchSettings;
 }
 const SETTINGS_KEY = 'homenet.settings';
 function readSettings(): Settings {
-  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false, watch: { mode: 'app', offline: true, temp: 60, exit: true } };
+  const def: Settings = { theme: 'auto', holdMs: 1000, refresh: 2, saver: false, hideIp: false, watch: { mode: 'app', offline: true, temp: 60, exit: true } };
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     return { ...def, ...saved, watch: { ...def.watch, ...saved.watch } };
@@ -58,6 +61,9 @@ function readSettings(): Settings {
 }
 
 export const settings = $state<Settings>(readSettings());
+
+/** 出口 IP 的显示文字，跟随“隐藏出口 IP”设置。比较出口对不对时仍用原值 */
+export const showIp = (ip: string) => (settings.hideIp ? maskIp(ip) : ip);
 
 export function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 隐私模式等 */ }

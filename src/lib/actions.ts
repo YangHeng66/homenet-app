@@ -8,7 +8,7 @@ import { ask, toast, closeSheet } from './ui.svelte';
 import { dockBusy, startTx } from './txn.svelte';
 import {
   store as s, conn, keyLine, settings, addLog, refreshProxies, refreshRouter, refreshWifi, refreshUfi,
-  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName, refreshMyRules, refreshSubs, refreshProxyPage, profiles, switchProfile, retryAll,
+  refreshClients, refreshConns, refreshScenes, keyLineMember, checkKeyLine, serviceName, refreshMyRules, refreshSubs, refreshProxyPage, profiles, switchProfile, retryAll, showIp,
 } from './store.svelte';
 import { haptic } from './native';
 import { ConnectorError } from './errors';
@@ -250,7 +250,7 @@ export async function switchKeyLine(member: string) {
   if (!conn.mihomo || !cur || member === cur) return;
   const from = s.exits[cur]?.ip, to = s.exits[member]?.ip;
   const ok = await ask({
-    title: `${keyLine.name} 改走 ${member}`, what: from && to ? `${from} → ${to}` : `${cur} → ${member}`, icon: 'swap',
+    title: `${keyLine.name} 改走 ${member}`, what: from && to ? `${showIp(from)} → ${showIp(to)}` : `${cur} → ${member}`, icon: 'swap',
     impact: [['w', '出口 IP 会变化，账号可能看到 IP 变化，频繁切换可能触发风控'], ['i', `只影响 ${keyLine.name} 分组，其他流量不变`]],
   });
   if (!ok) return;
@@ -330,7 +330,7 @@ export async function verifyKeyLine() {
     const info = await checkKeyLine(away);
     if (!info) return;
     const same = !keyLine.expectIp || info.ip === keyLine.expectIp;
-    toast(`出口 ${info.ip}${info.residential ? ' · 住宅 IP' : ''} · ${same ? '与期望一致' : '和期望的不一样'}`);
+    toast(`出口 ${showIp(info.ip)}${info.residential ? ' · 住宅 IP' : ''} · ${same ? '与期望一致' : '和期望的不一样'}`);
   } catch (e) { fail(e); }
 }
 

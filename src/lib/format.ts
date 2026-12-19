@@ -49,6 +49,13 @@ export function ago(t: number): string {
   return when(t);
 }
 
+/** 遮住 IP 的后半段：IPv4 后两位，IPv6 只留前两组 */
+export function maskIp(ip: string): string {
+  const v4 = /^(\d+\.\d+)\.\d+\.\d+$/.exec(ip);
+  if (v4) return `${v4[1]}.x.x`;
+  return ip.includes(':') ? `${ip.split(':').slice(0, 2).join(':')}:…` : ip;
+}
+
 export const ymd = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
 /** 固定点数的折线 path，供 SVG 原地更新 d 属性 */

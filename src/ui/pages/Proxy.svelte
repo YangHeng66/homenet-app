@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { store as s, conn, keyLine, serviceName, settings, keyLineMember, connKind, deviceName, refreshProxyPage, refreshConns, refreshRouter, refreshTop } from '../../lib/store.svelte';
+  import { store as s, conn, keyLine, serviceName, settings, keyLineMember, connKind, deviceName, refreshProxyPage, refreshConns, refreshRouter, refreshTop, showIp } from '../../lib/store.svelte';
   import { poll } from '../../lib/poll';
   import { setMode, selectNode, testGroup, verifyKeyLine, updateAllSubs, updateSub, closeAllConns, closeConn, removeRule, routeDomain, toggleNikki, applyMyRules } from '../../lib/actions';
   import { probe, type ProbeResult } from '../../lib/rules';
@@ -57,7 +57,7 @@
   const QUICK = ['claude.ai', 'chatgpt.com', 'github.com', 'bilibili.com'];
   const exitText = (r: ProbeResult) => {
     if (r.path.at(-1) === 'DIRECT') return '本地出口';
-    for (const p of r.path) if (s.exits[p]) return `${s.exits[p].ip} · ${s.exits[p].region ?? ''}`;
+    for (const p of r.path) if (s.exits[p]) return `${showIp(s.exits[p].ip)} · ${s.exits[p].region ?? ''}`;
     return '出口未核对';
   };
   const ruleText = (r: ProbeResult) =>
@@ -125,7 +125,7 @@
       <div class="lbl">{keyLine.name}{#if exit}{#if mismatch}<span class="r mono warn">出口和期望不一致 · {ago(exit.checkedAt)}</span>{:else}<span class="r verified">出口已核对 · {ago(exit.checkedAt)}</span>{/if}{/if}</div>
       <div class="chain-top">
         <div>
-          <div class="ip disp">{exit?.ip ?? '未核对'}</div>
+          <div class="ip disp">{exit ? showIp(exit.ip) : '未核对'}</div>
           <div class="geo">{#if exit}{exit.region} {[exit.city, exit.isp].filter(Boolean).join(' · ')}{#if exit.residential}<em class="tag">住宅 IP</em>{/if}{:else}经 {member}{/if}</div>
         </div>
         <button class="btn sm" onclick={verify} disabled={checking}>{checking ? '核对中…' : '核对出口'}</button>

@@ -58,6 +58,16 @@ export function maskIp(ip: string): string {
 
 export const ymd = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
+/** 一组节点名共同的开头（到分隔符为止），卡片里放不下全名时去掉它：ResiUX-中转-HY2 → 中转-HY2 */
+export function commonPrefix(names: string[]): string {
+  if (names.length < 2) return '';
+  let n = 0;
+  while (names.every(x => n < x.length && x[n] === names[0][n])) n++;
+  const cut = Math.max(...['-', '_', ' ', '|', '·'].map(c => names[0].lastIndexOf(c, n - 1))) + 1;
+  // 不能切在表情、国旗这类多单元字符中间，也不能把哪个名字切没了
+  return cut > 0 && names.every(x => x.length > cut) ? names[0].slice(0, cut) : '';
+}
+
 /** 固定点数的折线 path，供 SVG 原地更新 d 属性 */
 export function chartPath(arr: number[], w: number, h: number, max: number): string {
   const step = w / (arr.length - 1);

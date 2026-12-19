@@ -1,7 +1,8 @@
 <script lang="ts">
   import { store as s, keyLine, keyLineMember, go, showIp } from '../../lib/store.svelte';
   import { switchKeyLine } from '../../lib/actions';
-  import { latText } from '../../lib/format';
+  import { commonPrefix, latText } from '../../lib/format';
+  import { resolveNode } from '../../lib/keyline';
   import { pauseOffscreen } from '../attach';
 
   /* 地球上的定位点：按出口地区粗略放置，没有的放中间 */
@@ -17,10 +18,13 @@
   const pin = $derived(PIN[exit?.region ?? ''] ?? PIN[exit?.region?.split('·')[0] ?? ''] ?? [56, 52]);
 
   function memberSub(name: string): string {
-    const g = s.proxies?.groups.find(x => x.name === name);
-    const nodeName = g?.now ?? name;
-    return `${nodeName} · ${latText(s.proxies?.nodes[nodeName]?.delay ?? null)}`;
+    const n = (s.proxies && resolveNode(s.proxies.groups, name)) ?? name;
+    const lat = latText(s.proxies?.nodes[n]?.delay ?? null);
+    // 成员本身就是节点时，名字上面已经有了
+    return n === name ? lat : `${short(n)} · ${lat}`;
   }
+  const prefix = $derived(commonPrefix(group?.all.filter(n => !s.proxies?.groups.some(g => g.name === n)) ?? []));
+  const short = (n: string) => (prefix && n.startsWith(prefix) ? n.slice(prefix.length) : n);
 </script>
 
 {#if group}
@@ -45,7 +49,7 @@
     </svg>
     <div class="pick" style="grid-template-columns:repeat({Math.min(group.all.length, 3)}, 1fr)">
       {#each group.all.slice(0, 3) as m (m)}
-        <button class:on={m === member} onclick={() => switchKeyLine(m)}><b>{m}</b><small>{memberSub(m)}</small></button>
+        <button class:on={m === member} onclick={() => switchKeyLine(m)}><b>{short(m)}</b><small>{memberSub(m)}</small></button>
       {/each}
     </div>
   </section>
